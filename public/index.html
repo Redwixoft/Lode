@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lode</title>
+  <meta name="theme-color" content="#15212c">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700;800&display=swap">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <span class="wordmark">Lode</span>
+        <button id="sound" class="sound" aria-pressed="true" aria-label="Zvuk">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7.5h3l4-3.5v12l-4-3.5H3z" fill="currentColor"/><path class="waves" d="M13 7a4 4 0 0 1 0 6M15 4.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path class="off" d="M13 7.5l5 5M18 7.5l-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <div class="lang" role="group" aria-label="Jazyk / Language">
+          <button data-lang="sk" aria-pressed="true">SK</button>
+          <button data-lang="en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+      <p id="room" class="room-name" hidden></p>
+      <section id="sign" class="sign" data-tone="info" aria-live="polite">
+        <h1 id="sign-title"></h1>
+        <p id="sign-body"></p>
+        <p id="conn" class="conn" hidden></p>
+      </section>
+      <ul id="players" class="players"></ul>
+      <div id="toast" class="toast" role="status" aria-live="assertive"></div>
+      <section id="roster" class="roster" hidden></section>
+      <footer class="rail-foot">
+        <button id="to-lobby" class="link back" hidden></button>
+        <button id="leave" class="link" hidden></button>
+        <span id="who" class="who" hidden></span>
+        <button id="logout" class="link" hidden></button>
+      </footer>
+    </aside>
+    <main id="stage" class="stage"></main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "radial-halo",
+        "value": "*",
+        "files": [
+          "public/index.html"
+        ],
+        "createdAt": "2026-12-17T08:32:59.209Z",
+        "reason": "agent decision: the only radial gradient with a warm core is the fire marker on hit ship cells (game state), not a decorative page glow"
+      }
+    ]
+  }
+}

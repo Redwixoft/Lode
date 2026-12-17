@@ -1,0 +1,287 @@
+// Lode server: serves the client, signs players in, keeps the harbour (lobby) of rooms,
+// and runs each game over WebSockets. Accounts and rooms are saved (see store.js),
+// so a restart or a switch from computer to phone picks up where the game was.
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { Game } from './game.js';
+import { createStore } from './store.js';
+import {
+  cleanName, nameKey, hashPassword, verifyPassword, newId, newSession, tokenHash, Throttle, PASSWORD_MIN,
+} from './auth.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json',
+};
+const ROOM_IDLE_DAYS = 30;
+const MAX_OPEN_ROOMS_PER_USER = 10;
+// Default room names: moorings and places along the Bratislava Danube.
+const ROOM_NAMES = ['Zimný prístav', 'Karloveská zátoka', 'Devín', 'Čunovo', 'Sihoť', 'Lido', 'Pálenisko', 'Kopáč', 'Vodárenské múzeum', 'Eurovea', 'Prístavný most', 'Starý most', 'Ovsište', 'Jarovce', 'Rusovce', 'Draždiak'];
+
+// ---------------------------------------------------------------- state
+const store = createStore();
+const users = new Map(); // id -> { id, name, key, pass, createdAt }
+const usersByKey = new Map(); // nameKey -> user
+const sessions = new Map(); // token hash -> { hash, userId, createdAt, expiresAt }
+const games = new Map(); // room id -> Game
+
+const loaded = await store.load();
+for (const u of loaded.users) { users.set(u.id, u); usersByKey.set(u.key, u); }
+for (const s of loaded.sessions) if (s.expiresAt > Date.now()) sessions.set(s.hash, s);
+for (const r of loaded.rooms) { try { games.set(r.id, Game.fromJSON(r)); } catch (e) { console.error('room not loaded', r.id, e.message); } }
+console.log(`loaded ${users.size} accounts, ${games.size} rooms (${process.env.DATABASE_URL ? 'postgres' : 'file'} storage)`);
+
+const saveRoom = (game) => { game.updatedAt = Date.now(); store.put('room', game.id, game.toJSON()); };
+const userForToken = (token) => {
+  const s = token && sessions.get(tokenHash(token));
+  if (!s || s.expiresAt < Date.now()) return null;
+  return users.get(s.userId) || null;
+};
+
+// ---------------------------------------------------------------- http
+const throttle = new Throttle();
+
+function readJSON(req, limit = 4096) {
+  return new Promise((resolve) => {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > limit) { req.destroy(); resolve(null); } });
+    req.on('end', () => { try { resolve(JSON.parse(body || '{}')); } catch { resolve(null); } });
+    req.on('error', () => resolve(null));
+  });
+}
+const json = (res, code, obj) => res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(obj));
+
+async function login(req, res) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '?';
+  const body = await readJSON(req);
+  if (!body) return json(res, 400, { error: 'bad_request' });
+  const name = cleanName(body.name);
+  const password = String(body.password ?? '');
+  if (!name) return json(res, 400, { error: 'bad_name' });
+  if (password.length < PASSWORD_MIN || password.length > 200) return json(res, 400, { error: 'bad_password' });
+  const key = nameKey(name);
+  if (throttle.blocked(`ip:${ip}`, `name:${key}`)) return json(res, 429, { error: 'throttled' });
+
+  let user = usersByKey.get(key);
+  let created = false;
+  if (user) {
+    if (!(await verifyPassword(password, user.pass))) {
+      throttle.fail(`ip:${ip}`, `name:${key}`);
+      return json(res, 401, { error: 'wrong_password' });
+    }
+  } else {
+    user = { id: newId(), name, key, pass: await hashPassword(password), createdAt: Date.now() };
+    if (usersByKey.has(key)) return json(res, 409, { error: 'retry' }); // lost a race for the same new name
+    users.set(user.id, user); usersByKey.set(key, user);
+    store.put('user', user.id, user);
+    created = true;
+  }
+  throttle.clear(`name:${key}`);
+  const { token, record } = newSession(user.id);
+  sessions.set(record.hash, record);
+  store.put('session', record.hash, record);
+  return json(res, 200, { token, user: { id: user.id, name: user.name }, created });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/health') { res.writeHead(200).end('ok'); return; }
+  if (url.pathname === '/api/login' && req.method === 'POST') return login(req, res);
+  if (url.pathname.startsWith('/api/')) return json(res, 404, { error: 'not_found' });
+
+  let path = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+  if (path === '' || path.endsWith('/') || path.endsWith('\\')) path += 'index.html';
+  const file = join(PUBLIC, path);
+  if (!file.startsWith(PUBLIC)) { res.writeHead(403).end(); return; }
+  try {
+    const body = await readFile(file);
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(body);
+  } catch {
+    res.writeHead(404).end('Not found');
+  }
+});
+
+// ---------------------------------------------------------------- sockets
+/** every signed-in socket: { ws, user, roomId, seat, alive } */
+const clients = new Set();
+const inRoom = (id) => [...clients].filter((c) => c.roomId === id);
+const sendTo = (c, msg) => c.ws.readyState === c.ws.OPEN && c.ws.send(JSON.stringify(msg));
+
+function broadcast(game) {
+  for (const c of inRoom(game.id)) sendTo(c, { type: 'state', state: game.viewFor(c.seat) });
+  lobbyChanged();
+}
+
+/** A seat shows as connected while any of that player's devices has the room open. */
+function refreshPresence(game) {
+  game.seats.forEach((s, i) => { if (s) game.setConnected(i, inRoom(game.id).some((c) => c.seat === i)); });
+}
+
+let lobbyTimer = null;
+function lobbyChanged() {
+  clearTimeout(lobbyTimer);
+  lobbyTimer = setTimeout(() => {
+    const rooms = [...games.values()].map((g) => g.summary());
+    const watchers = new Map();
+    for (const c of clients) if (c.roomId) watchers.set(c.roomId, (watchers.get(c.roomId) || 0) + (c.seat < 0 ? 1 : 0));
+    for (const r of rooms) r.watchers = watchers.get(r.id) || 0;
+    for (const c of clients) if (c.roomId === null) sendTo(c, { type: 'lobby', rooms });
+  }, 120);
+}
+
+function deleteRoom(game) {
+  games.delete(game.id);
+  store.remove('room', game.id);
+  for (const c of inRoom(game.id)) { c.roomId = null; c.seat = -1; sendTo(c, { type: 'room_closed', room: game.id }); }
+  lobbyChanged();
+}
+
+function defaultRoomName() {
+  const taken = new Set([...games.values()].map((g) => g.name));
+  const free = ROOM_NAMES.filter((n) => !taken.has(n));
+  if (free.length) return free[Math.floor(Math.random() * free.length)];
+  const base = ROOM_NAMES[Math.floor(Math.random() * ROOM_NAMES.length)];
+  let i = 2;
+  while (taken.has(`${base} ${i}`)) i += 1;
+  return `${base} ${i}`;
+}
+
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+
+wss.on('connection', (ws) => {
+  const client = { ws, user: null, roomId: null, seat: -1, alive: true };
+  ws.on('pong', () => { client.alive = true; });
+  const reply = (msg) => sendTo(client, msg);
+
+  /** Leave whatever room this socket is looking at (the seat stays the player's). */
+  const closeRoomView = () => {
+    const game = client.roomId && games.get(client.roomId);
+    client.roomId = null;
+    client.seat = -1;
+    if (game) { refreshPresence(game); broadcast(game); } else lobbyChanged();
+  };
+
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+
+    if (!client.user) {
+      if (msg.type !== 'hello') return;
+      const user = userForToken(String(msg.token || ''));
+      if (!user) { reply({ type: 'auth_failed' }); ws.close(4001, 'auth'); return; }
+      client.user = user;
+      clients.add(client);
+      reply({ type: 'hello', user: { id: user.id, name: user.name } });
+      return;
+    }
+
+    switch (msg.type) {
+      case 'lobby': {
+        closeRoomView();
+        lobbyChanged();
+        return;
+      }
+      case 'create': {
+        const mine = [...games.values()].filter((g) => g.ownerId === client.user.id && g.phase !== 'over');
+        if (mine.length >= MAX_OPEN_ROOMS_PER_USER) return reply({ type: 'error', code: 'too_many_rooms' });
+        const name = String(msg.name ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').slice(0, 30) || defaultRoomName();
+        let id;
+        do { id = newId(5); } while (games.has(id));
+        const game = new Game(id, { name, ownerId: client.user.id });
+        game.join(client.user);
+        games.set(id, game);
+        saveRoom(game);
+        reply({ type: 'created', room: id });
+        lobbyChanged();
+        return;
+      }
+      case 'open': {
+        const game = games.get(String(msg.room || ''));
+        if (!game) { reply({ type: 'error', code: 'no_room' }); return; }
+        if (client.roomId && client.roomId !== game.id) closeRoomView();
+        client.roomId = game.id;
+        let seat = game.seatOf(client.user.id);
+        if (seat === -1 && msg.sit) {
+          const res = game.join(client.user);
+          if (!res.error) { seat = res.seat; saveRoom(game); }
+        }
+        client.seat = seat;
+        refreshPresence(game);
+        broadcast(game);
+        return;
+      }
+      case 'delete': {
+        const game = games.get(String(msg.room || ''));
+        if (!game) return;
+        if (game.ownerId !== client.user.id) return reply({ type: 'error', code: 'not_owner' });
+        const other = game.seats.find((s) => s && s.userId !== client.user.id);
+        if (other && game.phase !== 'over') return reply({ type: 'error', code: 'room_in_use' });
+        deleteRoom(game);
+        return;
+      }
+      default: break;
+    }
+
+    const game = client.roomId && games.get(client.roomId);
+    if (!game || client.seat < 0) return reply({ type: 'error', code: 'not_seated' });
+    const seat = client.seat;
+    let err = null;
+    switch (msg.type) {
+      case 'propose': err = game.propose(seat, msg.settings); break;
+      case 'answer': err = game.answerProposal(seat, !!msg.accept); break;
+      case 'confirm': err = game.confirmSettings(seat); break;
+      case 'place': err = game.place(seat, msg.ships); break;
+      case 'unready': err = game.unready(seat); break;
+      case 'shoot': err = game.shoot(seat, msg.r, msg.c); break;
+      case 'mark': err = game.toggleMark(seat, msg.r, msg.c); break;
+      case 'rematch': err = game.rematch(seat); break;
+      case 'leave': {
+        game.leave(seat);
+        // every device of this player drops the seat too
+        for (const c of inRoom(game.id)) if (c.user.id === client.user.id) c.seat = -1;
+        if (game.isEmpty()) { deleteRoom(game); return; }
+        break;
+      }
+      default: err = 'unknown';
+    }
+    if (err) { reply({ type: 'error', code: err }); return; }
+    saveRoom(game);
+    refreshPresence(game);
+    broadcast(game);
+  });
+
+  ws.on('close', () => {
+    clients.delete(client);
+    const game = client.roomId && games.get(client.roomId);
+    if (game) { refreshPresence(game); broadcast(game); } else lobbyChanged();
+  });
+});
+
+// Drop dead connections so a closed laptop shows as disconnected.
+setInterval(() => {
+  for (const c of clients) {
+    if (!c.alive) { c.ws.terminate(); continue; }
+    c.alive = false;
+    c.ws.ping();
+  }
+}, 15000);
+
+// Housekeeping: forget long-idle rooms and expired sign-ins.
+setInterval(() => {
+  const now = Date.now();
+  for (const g of games.values()) if (now - g.updatedAt > ROOM_IDLE_DAYS * 864e5 && !inRoom(g.id).length) deleteRoom(g);
+  for (const [hash, s] of sessions) if (s.expiresAt < now) { sessions.delete(hash); store.remove('session', hash); }
+}, 60 * 60 * 1000);
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, async () => { await store.close().catch(() => {}); process.exit(0); });
+}
+
+server.listen(PORT, () => console.log(`Lode listening on http://localhost:${PORT}`));
