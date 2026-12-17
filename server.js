@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Game } from './game.js';
 import { createStore } from './store.js';
+import { emptyProfile, applyResult, publicProfile } from './stats.js';
 import {
   cleanName, nameKey, hashPassword, verifyPassword, newId, newSession, tokenHash, Throttle, PASSWORD_MIN,
 } from './auth.js';
@@ -30,14 +31,26 @@ const users = new Map(); // id -> { id, name, key, pass, createdAt }
 const usersByKey = new Map(); // nameKey -> user
 const sessions = new Map(); // token hash -> { hash, userId, createdAt, expiresAt }
 const games = new Map(); // room id -> Game
+const profiles = new Map(); // user id -> stats profile
 
 const loaded = await store.load();
 for (const u of loaded.users) { users.set(u.id, u); usersByKey.set(u.key, u); }
 for (const s of loaded.sessions) if (s.expiresAt > Date.now()) sessions.set(s.hash, s);
+for (const p of loaded.profiles || []) profiles.set(p.userId, p);
 for (const r of loaded.rooms) { try { games.set(r.id, Game.fromJSON(r)); } catch (e) { console.error('room not loaded', r.id, e.message); } }
 console.log(`loaded ${users.size} accounts, ${games.size} rooms (${process.env.DATABASE_URL ? 'postgres' : 'file'} storage)`);
 
 const saveRoom = (game) => { game.updatedAt = Date.now(); store.put('room', game.id, game.toJSON()); };
+const profileOf = (userId) => {
+  if (!profiles.has(userId)) profiles.set(userId, emptyProfile(userId));
+  return profiles.get(userId);
+};
+/** When a round has just ended, add it to both players' stats (once). */
+function recordResult(game) {
+  const result = game.takeResult();
+  if (!result) return;
+  result.seats.forEach((s, seat) => store.put('profile', s.userId, applyResult(profileOf(s.userId), result, seat)));
+}
 const userForToken = (token) => {
   const s = token && sessions.get(tokenHash(token));
   if (!s || s.expiresAt < Date.now()) return null;
@@ -217,6 +230,12 @@ wss.on('connection', (ws) => {
         broadcast(game);
         return;
       }
+      case 'profile': {
+        const user = users.get(String(msg.user || client.user.id));
+        if (!user) return reply({ type: 'error', code: 'no_player' });
+        reply({ type: 'profile', profile: publicProfile(profileOf(user.id), user) });
+        return;
+      }
       case 'delete': {
         const game = games.get(String(msg.room || ''));
         if (!game) return;
@@ -237,9 +256,10 @@ wss.on('connection', (ws) => {
       case 'propose': err = game.propose(seat, msg.settings); break;
       case 'answer': err = game.answerProposal(seat, !!msg.accept); break;
       case 'confirm': err = game.confirmSettings(seat); break;
-      case 'place': err = game.place(seat, msg.ships); break;
+      case 'place': err = game.place(seat, msg.ships, { decoys: msg.decoys, mines: msg.mines }); break;
       case 'unready': err = game.unready(seat); break;
       case 'shoot': err = game.shoot(seat, msg.r, msg.c); break;
+      case 'fire': err = game.fire(seat, String(msg.weapon), msg.at && typeof msg.at === 'object' ? msg.at : {}); break;
       case 'mark': err = game.toggleMark(seat, msg.r, msg.c); break;
       case 'rematch': err = game.rematch(seat); break;
       case 'leave': {
@@ -252,6 +272,7 @@ wss.on('connection', (ws) => {
       default: err = 'unknown';
     }
     if (err) { reply({ type: 'error', code: err }); return; }
+    recordResult(game);
     saveRoom(game);
     refreshPresence(game);
     broadcast(game);

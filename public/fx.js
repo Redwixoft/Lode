@@ -15,55 +15,98 @@ function fxLayer() {
   return layer;
 }
 
+/** An explosion ('hit' | 'sunk') or a splash ('miss') centred on a cell. */
+export function burst(cell, kind) {
+  if (!cell) return;
+  const r = cell.getBoundingClientRect();
+  const fx = document.createElement('div');
+  fx.className = `fx-burst ${kind}`;
+  fx.style.left = `${r.left + r.width / 2}px`;
+  fx.style.top = `${r.top + r.height / 2}px`;
+  fx.style.setProperty('--s', `${r.width}px`);
+  if (kind !== 'miss') for (let i = 0; i < 10; i++) {
+    const spark = document.createElement('i');
+    spark.style.setProperty('--a', `${i * 36 + Math.random() * 20}deg`);
+    spark.style.setProperty('--d', `${0.9 + Math.random() * 0.9}`);
+    fx.append(spark);
+  }
+  fxLayer().append(fx);
+  setTimeout(() => fx.remove(), 1400);
+}
+
+/** The big message over the board that was fired at. kind: hit | sunk | miss | info | decoy. */
+export function banner({ board, title, sub, kind, tone, ms }) {
+  const root = fxLayer();
+  const b = board?.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = `fx-banner ${kind} ${tone}`;
+  el.innerHTML = '<b></b><span></span>';
+  el.querySelector('b').textContent = title;
+  el.querySelector('span').textContent = sub;
+  if (b && b.width) {
+    el.style.left = `${b.left + b.width / 2}px`;
+    el.style.top = `${b.top + b.height / 2}px`;
+  }
+  root.querySelectorAll('.fx-banner').forEach((x) => x.remove());
+  root.append(el);
+  setTimeout(() => el.remove(), ms || (kind === 'sunk' ? 2600 : kind === 'miss' ? 1300 : 2000));
+}
+
+/** The board jolts; your phone buzzes when your own ship is struck. */
+export function shake(board, { buzz = false, strong = false } = {}) {
+  if (board && !reduced()) {
+    board.classList.remove('fx-shake');
+    void board.offsetWidth;
+    board.classList.add('fx-shake');
+    setTimeout(() => board?.classList.remove('fx-shake'), 500);
+  }
+  if (buzz && navigator.vibrate) navigator.vibrate(strong ? [90, 60, 160] : 120);
+}
+
+/** A torpedo's wake running through `cells` (elements, in order); calls `done` when it arrives. */
+export function torpedoRun(cells, done) {
+  const list = cells.filter(Boolean);
+  if (!list.length || reduced()) { done?.(); return; }
+  const a = list[0].getBoundingClientRect();
+  const z = list[list.length - 1].getBoundingClientRect();
+  const leftward = z.left < a.left;
+  const el = document.createElement('div');
+  el.className = `fx-torpedo${leftward ? ' leftward' : ''}`;
+  const x0 = leftward ? a.right : a.left;
+  const x1 = z.left + z.width / 2;
+  el.style.top = `${a.top + a.height / 2}px`;
+  el.style.left = `${Math.min(x0, x1)}px`;
+  el.style.width = `${Math.abs(x1 - x0)}px`;
+  el.style.setProperty('--h', `${a.height}px`);
+  const ms = 180 + list.length * 70;
+  el.style.setProperty('--t', `${ms}ms`);
+  fxLayer().append(el);
+  setTimeout(() => { done?.(); }, ms);
+  setTimeout(() => el.remove(), ms + 700);
+}
+
+/** The lookout's sweep down one column (elements top to bottom). */
+export function sweep(cells) {
+  const list = cells.filter(Boolean);
+  if (!list.length) return;
+  const a = list[0].getBoundingClientRect();
+  const z = list[list.length - 1].getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = 'fx-sweep';
+  Object.assign(el.style, { left: `${a.left}px`, top: `${a.top}px`, width: `${a.width}px`, height: `${z.bottom - a.top}px` });
+  fxLayer().append(el);
+  setTimeout(() => el.remove(), 1600);
+}
+
 /**
+ * One shot: burst on the cell, banner, shake, sound.
  * @param {{ kind: 'hit'|'sunk'|'miss', cell: Element|null, board: Element|null, title: string, sub: string, tone: 'mine'|'theirs'|'watch', sound: boolean }} o
  */
 export function shotEffect(o) {
-  const root = fxLayer();
   const big = o.kind !== 'miss';
-
-  // explosion or splash on the cell
-  if (o.cell) {
-    const r = o.cell.getBoundingClientRect();
-    const fx = document.createElement('div');
-    fx.className = `fx-burst ${o.kind}`;
-    fx.style.left = `${r.left + r.width / 2}px`;
-    fx.style.top = `${r.top + r.height / 2}px`;
-    fx.style.setProperty('--s', `${r.width}px`);
-    if (big) for (let i = 0; i < 10; i++) {
-      const spark = document.createElement('i');
-      spark.style.setProperty('--a', `${i * 36 + Math.random() * 20}deg`);
-      spark.style.setProperty('--d', `${0.9 + Math.random() * 0.9}`);
-      fx.append(spark);
-    }
-    root.append(fx);
-    setTimeout(() => fx.remove(), 1400);
-  }
-
-  // banner over the board that was fired at
-  const b = o.board?.getBoundingClientRect();
-  const banner = document.createElement('div');
-  banner.className = `fx-banner ${o.kind} ${o.tone}`;
-  banner.innerHTML = `<b></b><span></span>`;
-  banner.querySelector('b').textContent = o.title;
-  banner.querySelector('span').textContent = o.sub;
-  if (b && b.width) {
-    banner.style.left = `${b.left + b.width / 2}px`;
-    banner.style.top = `${b.top + b.height / 2}px`;
-  }
-  root.querySelectorAll('.fx-banner').forEach((x) => x.remove());
-  root.append(banner);
-  setTimeout(() => banner.remove(), o.kind === 'sunk' ? 2600 : big ? 2000 : 1300);
-
-  // the board jolts on a hit
-  if (big && o.board && !reduced()) {
-    o.board.classList.remove('fx-shake');
-    void o.board.offsetWidth;
-    o.board.classList.add('fx-shake');
-    setTimeout(() => o.board?.classList.remove('fx-shake'), 500);
-  }
-  if (big && navigator.vibrate && o.tone === 'theirs') navigator.vibrate(o.kind === 'sunk' ? [90, 60, 160] : 120);
-
+  burst(o.cell, o.kind);
+  banner(o);
+  if (big) shake(o.board, { buzz: o.tone === 'theirs', strong: o.kind === 'sunk' });
   if (o.sound) playSound(o.kind);
 }
 
@@ -84,7 +127,8 @@ function noise(ctx, seconds) {
   return src;
 }
 
-function playSound(kind) {
+/** kind: hit | sunk | miss | bomb | torpedo | ping */
+export function playSound(kind) {
   unlockAudio();
   const ctx = audio;
   if (!ctx || ctx.state !== 'running') return;
@@ -92,6 +136,28 @@ function playSound(kind) {
   const out = ctx.createGain();
   out.gain.value = 0.55;
   out.connect(ctx.destination);
+
+  if (kind === 'ping') {
+    // the lookout: two soft sonar pings
+    for (const [at, f] of [[0, 1180], [0.32, 1180]]) {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(f, t + at);
+      o.frequency.exponentialRampToValueAtTime(f * 0.94, t + at + 0.6);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t + at); g.gain.exponentialRampToValueAtTime(0.35, t + at + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.7);
+      o.connect(g).connect(out); o.start(t + at); o.stop(t + at + 0.72);
+    }
+    return;
+  }
+
+  if (kind === 'torpedo') {
+    // a low run through the water: band-passed rumble rising in pitch
+    const n = noise(ctx, 0.9);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 2.5;
+    bp.frequency.setValueAtTime(180, t); bp.frequency.exponentialRampToValueAtTime(700, t + 0.8);
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.7, t + 0.15); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+    n.connect(bp).connect(g).connect(out); n.start(t); n.stop(t + 0.9);
+    return;
+  }
 
   if (kind === 'miss') {
     // Splash: no boom at all. A shell hitting water is a bright hiss of spray,
@@ -123,6 +189,7 @@ function playSound(kind) {
     return;
   }
 
+  if (kind === 'bomb') kind = 'sunk'; // the bomb always goes off with the full blast
   const long = kind === 'sunk' ? 1.6 : 0.9;
   // blast: low-passed noise with a fast attack and long tail
   const n = noise(ctx, long);

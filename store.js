@@ -1,4 +1,4 @@
-// Persistence for accounts, sign-in sessions and rooms.
+// Persistence for accounts, sign-in sessions, rooms and player profiles (stats).
 // One tiny key/value shape for both back ends: (kind, id) -> JSON.
 //   - DATABASE_URL set (Neon / any Postgres): table lode_kv.
 //   - otherwise: a JSON file (data/lode.json by default, LODE_DATA_FILE to move it).
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 class FileStore {
   constructor(file) {
     this.file = file;
-    this.data = { user: {}, session: {}, room: {} };
+    this.data = { user: {}, session: {}, room: {}, profile: {} };
     this.timer = null;
     this.writing = Promise.resolve();
   }
@@ -21,7 +21,7 @@ class FileStore {
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
     }
-    return { users: Object.values(this.data.user), sessions: Object.values(this.data.session), rooms: Object.values(this.data.room) };
+    return { users: Object.values(this.data.user), sessions: Object.values(this.data.session), rooms: Object.values(this.data.room), profiles: Object.values(this.data.profile) };
   }
 
   put(kind, id, value) { this.data[kind][id] = value; this.flushSoon(); }
@@ -56,7 +56,7 @@ class PgStore {
       kind text NOT NULL, id text NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (kind, id))`);
     const { rows } = await this.pool.query('SELECT kind, data FROM lode_kv');
-    const out = { users: [], sessions: [], rooms: [] };
+    const out = { users: [], sessions: [], rooms: [], profiles: [] };
     for (const r of rows) out[`${r.kind}s`]?.push(r.data);
     return out;
   }

@@ -62,7 +62,14 @@ export function shipSVG(typeId, cells) {
     body += `<path d="${hull}" transform="translate(6 7)" fill="#000" opacity=".28"/>`;
     body += `<path d="${hull}" fill="#1b2732" stroke="#0b1117" stroke-width="2"/>`;
     const deck = `M${pad + 6} ${pad + 7} H${L - 40} Q${L - 18} ${U / 2} ${L - 40} ${U - pad - 7} H${pad + 6} Z`;
-    if (typeId === 'I1') {
+    if (typeId === 'D1') {
+      // decoy: a plank raft under a painted canvas, with a pennant, meant to look like a boat from afar
+      body = `<rect x="16" y="24" width="68" height="52" rx="10" transform="translate(4 5)" fill="#000" opacity=".22"/>`
+        + `<rect x="16" y="24" width="68" height="52" rx="10" fill="#b48a55" stroke="#5e4223" stroke-width="2"/>`
+        + `<path d="M28 24v52M40 24v52M52 24v52M64 24v52M76 24v52" stroke="#8a6438" stroke-width="2"/>`
+        + `<path d="M24 38 Q50 30 76 38 V62 Q50 70 24 62 Z" fill="#1b2732" opacity=".55"/>`
+        + `<rect x="47" y="14" width="4" height="40" fill="#3a2a17"/><path d="M51 14 L72 20 L51 27 Z" fill="#e8b23a"/>`;
+    } else if (typeId === 'I1') {
       body = `<path d="M10 50 Q50 26 90 50 Q50 74 10 50 Z" transform="translate(4 5)" fill="#000" opacity=".25"/><path d="M10 50 Q50 26 90 50 Q50 74 10 50 Z" fill="#d8572a" stroke="#7b2c12" stroke-width="2"/><ellipse cx="50" cy="50" rx="10" ry="6" fill="#1b2732"/>`;
     } else if (typeId === 'I2') {
       body += `<path d="${deck}" fill="#e7e3d8"/>`;

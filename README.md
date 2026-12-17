@@ -36,7 +36,23 @@ Create a service from this folder or repository. Railway runs `npm start`, and t
 2. **Settings**: fleet (ships per type), grid size (8–12), turn rule. A change is a proposal; the other player accepts or declines. Both press "Agree and play".
 3. **Placement**: pick a ship, click the grid; `R` or right-click rotates; click a placed ship to pick it up. Ships may not touch, not even diagonally.
 4. **Battle**: click enemy waters to shoot. Right-click (or the Mark water mode, or `M`) marks a cell as water. Water around a sunk ship is marked automatically.
-5. **Over**: both press Rematch to return to settings; the starting player alternates.
+5. **Over**: both press Rematch to return to settings; the starting player alternates. Each finished round goes into both players' logbooks.
+
+## Arsenal
+
+Agreed in settings like the fleet (0–3 of each; by default 1 of each and 2 mines). Fired weapons are used instead of a shot.
+
+- **Bomb**: strikes a 2×2 square.
+- **Torpedo**: runs along a row from the left or right edge (`R` switches) and strikes the first ship or decoy it meets. Water it crosses becomes known water; with no ship in the row, it crosses the whole row.
+- **Lookout**: counts every ship cell (decoys too) in one column; the count stays on the column label. Passes the turn.
+- **Decoy**: a 1×1 fake placed with your ships (it keeps clear of them). It reports a hit, and unmasks only once the water on all its sides has been shot.
+- **Mine**: laid in the enemy's waters during placement. All mines go off when the battle starts, striking whatever lies there.
+
+With "A hit shoots again", a bomb or torpedo that hits keeps the turn.
+
+## Logbook (profiles)
+
+Click your name in the harbour, or any player's name, to open their logbook: games, wins, win rate, accuracy, ships sunk and lost, streaks, fastest win, weapons used, rivals with head-to-head scores, and the last 20 games. Stats are saved with the accounts (`profile` rows in the same storage). Rounds finished before this update are not counted.
 
 ## Adding ship shapes
 

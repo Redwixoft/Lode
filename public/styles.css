@@ -253,9 +253,9 @@ legend small { font: 500 15px var(--text); letter-spacing: 0; text-transform: no
   content: ''; position: absolute; left: var(--cell); top: var(--cell); right: 0; bottom: 0;
   border-top: 1px solid rgba(235, 245, 240, 0.28); border-left: 1px solid rgba(235, 245, 240, 0.28); pointer-events: none;
 }
-button.cell:hover:not([aria-disabled='true']) { background: rgba(255, 255, 255, 0.16); }
-.battle.my-turn #enemy-grid button.cell:hover:not([aria-disabled='true']) { background: rgba(242, 194, 48, 0.3); box-shadow: inset 0 0 0 2px var(--buoy); }
-.mode-mark #enemy-grid button.cell:hover:not([aria-disabled='true']) { background: rgba(242, 194, 48, 0.18); box-shadow: inset 0 0 0 2px rgba(242, 194, 48, 0.8); }
+button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255, 255, 0.16); }
+.battle.my-turn #enemy-grid button.cell:hover:not([aria-disabled='true']) { background-color: rgba(242, 194, 48, 0.3); box-shadow: inset 0 0 0 2px var(--buoy); }
+.mode-mark #enemy-grid button.cell:hover:not([aria-disabled='true']) { background-color: rgba(242, 194, 48, 0.18); box-shadow: inset 0 0 0 2px rgba(242, 194, 48, 0.8); }
 #enemy-grid button.cell[aria-disabled='true'] { cursor: default; }
 
 /* ships sit under the cells */
@@ -278,7 +278,7 @@ button.cell:hover:not([aria-disabled='true']) { background: rgba(255, 255, 255, 
   content: ''; position: absolute; left: 50%; top: 50%; width: 34%; height: 34%; transform: translate(-50%, -50%);
   border-radius: 50%; background: var(--buoy); border: 2px solid var(--hull); box-shadow: 2px 3px 3px rgba(0, 0, 0, 0.35);
 }
-.cell.auto { background: rgba(199, 213, 206, 0.22); }
+.cell.auto { background-color: rgba(199, 213, 206, 0.22); }
 .cell.auto::after {
   content: ''; position: absolute; left: 50%; top: 50%; width: 14%; height: 14%; transform: translate(-50%, -50%);
   border-radius: 50%; background: rgba(255, 255, 255, 0.7);
@@ -297,8 +297,8 @@ button.cell:hover:not([aria-disabled='true']) { background: rgba(255, 255, 255, 
 @media (prefers-reduced-motion: reduce) { .cell.last::before { animation: none; } }
 
 /* placement preview */
-.cell.preview { background: rgba(95, 192, 138, 0.55); box-shadow: inset 0 0 0 2px #bff0d2; }
-.cell.preview-bad { background: rgba(214, 69, 47, 0.55); box-shadow: inset 0 0 0 2px #ffc2b5; }
+.cell.preview { background-color: rgba(95, 192, 138, 0.55); box-shadow: inset 0 0 0 2px #bff0d2; }
+.cell.preview-bad { background-color: rgba(214, 69, 47, 0.55); box-shadow: inset 0 0 0 2px #ffc2b5; }
 
 /* enemy stretch while you are waiting */
 .battle:not(.my-turn):not(.is-over) .stretch.enemy .grid { opacity: 0.82; }
@@ -587,4 +587,163 @@ button.cell:hover:not([aria-disabled='true']) { background: rgba(255, 255, 255, 
   .fx-burst::before, .fx-burst::after, .fx-burst i { animation-duration: 0.01s; }
   .fx-banner { animation: fx-banner-out 0.3s ease-in forwards; animation-delay: 1.8s; }
   .fx-banner.miss { animation-delay: 1s; }
+}
+
+/* ------------------------------------------------------------------ arsenal: bomb, torpedo, lookout, decoys, mines */
+/* a laid mine: a small dark mine in the cell's corner, under any hit or splash drawn on top */
+.cell.mine-at, .cell.mine-set {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M5.3 5.3l2.8 2.8M15.9 15.9l2.8 2.8M18.7 5.3l-2.8 2.8M8.1 15.9l-2.8 2.8' stroke='%2315212c' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='6.2' fill='%2315212c'/%3E%3Ccircle cx='10' cy='10' r='1.7' fill='%23f2c230'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-size: 42%; background-position: 6% 6%;
+}
+.cell.mine-set { background-size: 66%; background-position: 50% 50%; }
+.legend .cell.mine-at { background-size: 70%; background-position: 50% 50%; }
+/* an unmasked decoy: a dashed yellow ring where the "hit" was */
+.cell.decoy::after {
+  content: ''; position: absolute; inset: 20%; border-radius: 50%;
+  border: 3px dashed var(--buoy); background: rgba(21, 33, 44, 0.35);
+}
+.ship-sprite.is-decoy .ship-svg { opacity: 0.92; }
+.ship-sprite.is-found .ship-svg { filter: grayscale(0.8) brightness(0.8); opacity: 0.7; }
+
+/* the lookout's count sits on the column label, as a yellow flag on the bank */
+.lab.scanned {
+  background: var(--buoy); color: var(--hull); text-shadow: none; line-height: 1;
+  grid-template-rows: auto auto; align-content: center; gap: 1px; margin: 2px;
+}
+.lab.scanned > span { font-size: calc(var(--cell) * 0.24); font-weight: 600; opacity: 0.75; }
+.lab.scanned .scan-count { font: 800 calc(var(--cell) * 0.42) var(--display); }
+
+/* aiming a weapon: the cells it would strike light up */
+.mode-weapon #enemy-grid button.cell { cursor: crosshair; }
+.mode-weapon #enemy-grid button.cell:hover:not([aria-disabled='true']) { background-color: transparent; box-shadow: inset -1px -1px 0 rgba(235, 245, 240, 0.28); }
+#enemy-grid .cell.aim { background-color: rgba(242, 194, 48, 0.34); box-shadow: inset 0 0 0 2px var(--buoy); }
+#enemy-grid .cell.aim-head { background-color: rgba(242, 194, 48, 0.62); }
+.battle:not(.my-turn) #enemy-grid .cell.aim { background-color: rgba(242, 194, 48, 0.16); box-shadow: inset 0 0 0 2px rgba(242, 194, 48, 0.5); }
+
+/* weapon buttons under the enemy board */
+.arsenal-bar .weapon { display: inline-flex; align-items: center; gap: 6px; }
+.arsenal-bar .weapon b { font: 700 14px var(--display); min-width: 1.5em; padding: 1px 5px; background: rgba(255, 255, 255, 0.14); text-align: center; }
+.arsenal-bar .weapon[aria-checked='true'] b { background: var(--hull); color: var(--buoy); }
+.arsenal-bar .weapon:disabled { opacity: 0.35; }
+.wicon { width: 18px; height: 18px; display: block; flex: none; }
+.btn.dir { background: var(--hull); color: #fff; border-color: var(--hull); padding: 6px 12px; font-size: 15px; }
+.btn.dir:hover:not(:disabled) { background: var(--hull-2); }
+.board-foot .aim-hint { color: #fff; font-weight: 600; }
+.board-head .tally .wicon { display: inline-block; vertical-align: -3px; width: 16px; height: 16px; }
+
+/* remaining weapons as chips: rail and logbook */
+.kit { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.roster .kit { display: flex; }
+.kit li {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid var(--hull-3);
+  font: 600 14px var(--display); letter-spacing: 0.06em; text-transform: uppercase; color: #e7ece8;
+}
+.roster .kit li { display: inline-flex; grid-template-columns: none; }
+.kit li b { color: var(--buoy); font-size: 17px; }
+.kit .wicon { color: #a9b8bf; }
+.kit li.is-spent { opacity: 0.45; }
+.kit li.is-spent b { color: #a9b8bf; }
+
+/* settings: the arsenal, agreed like the fleet */
+.arsenal-set { grid-column: 1 / -1; }
+.arsenal-set ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; }
+.arsenal-set li { display: grid; grid-template-columns: 40px 1fr auto; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #a7b9b1; }
+.weapon-icon { width: 38px; height: 38px; display: grid; place-items: center; background: var(--hull); color: var(--buoy); }
+.weapon-icon .wicon { width: 22px; height: 22px; }
+.arsenal-set li.is-zero .weapon-icon { opacity: 0.35; }
+.arsenal-set li.is-zero .ship-name { color: var(--ink-2); }
+
+/* placement: mines for enemy waters */
+.stretch.fog.minefield .grid { opacity: 0.85; }
+.stretch.fog.minefield .board-head { opacity: 1; }
+#fog-grid button.cell { cursor: crosshair; }
+.tray-mines { margin-top: 14px; }
+.mine-row { display: flex; gap: 6px; margin: 0 0 6px; }
+.mine-row span { width: 30px; height: 30px; display: grid; place-items: center; border: 1px dashed #6e8190; color: #6e8190; }
+.mine-row span.is-set { border: 1px solid var(--buoy); color: var(--buoy); background: var(--hull-2); }
+.tray-mines .hint { margin: 0; }
+
+/* effects: the torpedo's wake and the lookout's sweep */
+.fx-torpedo {
+  position: absolute; height: calc(var(--h) * 0.24); transform: translateY(-50%);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.92) 85%, #15212c 85%);
+  animation: fx-run var(--t) linear both, fx-fade 0.6s var(--t) ease-out forwards;
+}
+.fx-torpedo.leftward { background: linear-gradient(270deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.92) 85%, #15212c 85%); animation-name: fx-run-left, fx-fade; }
+@keyframes fx-run { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes fx-run-left { from { clip-path: inset(0 0 0 100%); } to { clip-path: inset(0 0 0 0); } }
+@keyframes fx-fade { to { opacity: 0; } }
+.fx-sweep {
+  position: absolute; border: 3px solid var(--buoy);
+  background: linear-gradient(180deg, rgba(242, 194, 48, 0), rgba(242, 194, 48, 0.6) 50%, rgba(242, 194, 48, 0)) no-repeat;
+  background-size: 100% 28%;
+  animation: fx-scan 1.1s ease-in-out both, fx-fade 0.4s 1.15s ease-out forwards;
+}
+@keyframes fx-scan { from { background-position: 0 -40%; } to { background-position: 0 140%; } }
+.fx-banner.info { background: var(--board); color: var(--ink); border-color: var(--info); }
+.fx-banner.info b { font-size: clamp(36px, 5vw, 60px); }
+.fx-banner.decoy { background: var(--buoy); color: var(--hull); }
+@media (prefers-reduced-motion: reduce) {
+  .fx-torpedo, .fx-sweep { animation-duration: 0.01s; }
+}
+
+/* ------------------------------------------------------------------ logbook (profile) */
+.who { background: none; border: 0; padding: 0; text-align: left; text-decoration: underline; text-decoration-color: #4d6170; text-underline-offset: 4px; }
+.who:hover, .who[aria-current='true'] { color: #fff; text-decoration-color: var(--buoy); }
+.name-link {
+  background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left;
+  text-decoration: underline; text-decoration-color: rgba(231, 236, 232, 0.3); text-underline-offset: 3px;
+}
+.name-link:hover { text-decoration-color: currentColor; }
+.harbour-empty.pad { padding: 18px 28px 22px; margin: 0; }
+.logbook .kicker { margin: 0 0 4px; font: 600 13px var(--display); letter-spacing: 0.16em; text-transform: uppercase; color: var(--info); }
+.logbook .harbour-head h1 { text-transform: none; letter-spacing: 0.01em; }
+.headline { display: flex; gap: 32px; margin: 0; }
+.headline div, .stat-grid div { display: grid; gap: 2px; align-content: start; }
+.headline dt, .stat-grid dt { font: 600 12px var(--display); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); }
+.headline dd { margin: 0; font: 800 46px/1 var(--display); color: var(--ink); }
+.headline dd small { font-size: 22px; font-weight: 600; color: var(--ink-2); }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 16px 20px; margin: 0; }
+.stat-grid dt { color: #a9b8bf; }
+.stat-grid dd { margin: 0; font: 700 30px/1.05 var(--display); color: #fff; }
+.log-cols { display: grid; grid-template-columns: 1fr 1.5fr; border-top: 1px solid var(--hull-3); }
+.log-cols > .berths + .berths { border-top: 0; border-left: 1px solid var(--hull-3); }
+.rivals, .recent { list-style: none; margin: 0; padding: 0; }
+.rivals li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--hull-2); font: 600 18px var(--display); letter-spacing: 0.03em; }
+.rivals li:first-child, .recent li:first-child { border-top: 0; }
+.score { font: 700 20px var(--display); color: #6e8190; }
+.score .w { color: #7bd3a3; }
+.score .l { color: #ef8a75; }
+.recent li { display: grid; grid-template-columns: 74px 1fr auto auto; gap: 14px; align-items: center; padding: 9px 0; border-top: 1px solid var(--hull-2); }
+.recent .when { font: 500 15px var(--display); letter-spacing: 0.06em; color: #8697a1; }
+.recent .opp { min-width: 0; font: 600 17px var(--display); letter-spacing: 0.03em; color: #e7ece8; }
+.recent .opp .name-link { overflow-wrap: anywhere; }
+.recent .opp small { display: block; font: 400 12px var(--text); letter-spacing: 0; color: #8697a1; }
+.recent .line { font: 500 14px var(--display); letter-spacing: 0.04em; color: #a9b8bf; }
+.recent .berth-status { grid-area: auto; justify-self: start; }
+.recent li[data-tone='go'] .berth-status { color: #7bd3a3; }
+.recent li[data-tone='go'] .lamp { background: #5fc08a; }
+.recent li[data-tone='stop'] .berth-status { color: #ef8a75; }
+.recent li[data-tone='stop'] .lamp { background: var(--stop); }
+
+@media (max-width: 900px) {
+  .arsenal-bar .weapon span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .arsenal-bar .weapon { padding: 7px 10px; }
+  .arsenal-set ul { grid-template-columns: 1fr; }
+  .log-cols { grid-template-columns: 1fr; }
+  .log-cols > .berths + .berths { border-left: 0; border-top: 1px solid var(--hull-3); }
+  .headline { gap: 18px; }
+  .headline dd { font-size: 34px; }
+  .stat-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+  .stat-grid dd { font-size: 24px; }
+  .recent li { grid-template-columns: 1fr auto; gap: 4px 12px; }
+  .recent .when { grid-column: 1 / -1; font-size: 12px; }
+}
+
+/* the controls under the enemy board follow the board's width: labels give way to icons on small boards */
+.board-foot { container-type: inline-size; }
+.board-foot .segmented { flex-wrap: wrap; }
+@container (max-width: 470px) {
+  .arsenal-bar .weapon span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .arsenal-bar .weapon { padding: 7px 10px; }
 }

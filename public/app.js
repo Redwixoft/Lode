@@ -1,8 +1,11 @@
 import { STRINGS } from './i18n.js';
 import { apolloDeckSVG, shipSVG } from './scene.js';
-import { shotEffect, unlockAudio } from './fx.js';
+import {
+  shotEffect, unlockAudio, burst, banner, shake, torpedoRun, sweep, playSound,
+} from './fx.js';
 import {
   SHIP_TYPES, TYPE_BY_ID, LIMITS, fleetList, fleetCellCount, orientations, shipCells, canPlace, randomPlacement,
+  DECOY, WEAPONS, FIRED_WEAPONS, arsenalOf, bombCells, torpedoPath, randomCells,
 } from './shared/rules.js';
 
 // ---------------------------------------------------------------- setup
@@ -10,8 +13,10 @@ const AUTH_KEY = 'lode-auth';
 // Each tab keeps its own sign-in (two players can share one browser); new tabs start with the last one used.
 let auth = JSON.parse(sessionStorage.getItem(AUTH_KEY) || localStorage.getItem(AUTH_KEY) || 'null'); // { token, user: { id, name } }
 if (auth) sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
-const readRoute = () => (new URLSearchParams(location.search).get('room') || '').replace(/[^\w-]/g, '') || null;
+const readParam = (name) => (new URLSearchParams(location.search).get(name) || '').replace(/[^\w-]/g, '') || null;
+const readRoute = () => readParam('room');
 let route = readRoute(); // room id, or null for the harbour (lobby)
+let playerRoute = route ? null : readParam('player'); // a player's logbook (profile), shown instead of the harbour
 let sitOnOpen = true; // a shared link means "let me play"; the harbour's Watch button says otherwise
 let lobby = null; // room summaries from the server
 
@@ -39,7 +44,11 @@ const ui = {
   sound: localStorage.getItem('lode-sound') !== 'off',
   loginError: null,
   loginBusy: false,
+  torpedoDir: 'right', // the torpedo starts from the left edge and runs right, or the reverse
+  aim: null, // [r, c] under the pointer on the enemy board while a weapon is chosen
+  profile: null, // the logbook being shown
 };
+const WEAPON_MODES = new Set(FIRED_WEAPONS);
 
 // ---------------------------------------------------------------- network
 function connect() {
@@ -60,6 +69,7 @@ function connect() {
       case 'created': go(msg.room); break;
       case 'room_closed': if (route === msg.room) { go(null, { replace: true }); toast(t('roomClosed'), 'info'); } break;
       case 'state': if (msg.state.room === route) onState(msg.state); break;
+      case 'profile': if (msg.profile.id === playerRoute) { ui.profile = msg.profile; render(); } break;
       case 'error': onError(msg.code); break;
       default: break;
     }
@@ -76,14 +86,20 @@ function connect() {
 /** Tell the server what this tab is looking at: one room, or the harbour. */
 function openRoute() {
   if (route) send({ type: 'open', room: route, sit: sitOnOpen });
-  else send({ type: 'lobby' });
+  else {
+    send({ type: 'lobby' });
+    if (playerRoute) send({ type: 'profile', user: playerRoute });
+  }
   sitOnOpen = false;
 }
 
-function go(roomId, { sit = true, replace = false } = {}) {
+function go(roomId, { sit = true, replace = false, player = null } = {}) {
   if (roomId !== route) { state = null; lastShotSeen = null; ui.placement = null; ui.copied = false; }
   route = roomId;
-  history[replace ? 'replaceState' : 'pushState'](null, '', roomId ? `?room=${encodeURIComponent(roomId)}` : location.pathname);
+  playerRoute = roomId ? null : player;
+  if (ui.profile?.id !== playerRoute) ui.profile = null;
+  const url = roomId ? `?room=${encodeURIComponent(roomId)}` : player ? `?player=${encodeURIComponent(player)}` : location.pathname;
+  history[replace ? 'replaceState' : 'pushState'](null, '', url);
   sitOnOpen = sit;
   if (connected) openRoute();
   render();
@@ -105,9 +121,12 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('popstate', () => {
   const r = readRoute();
-  if (r === route) return;
+  const p = r ? null : readParam('player');
+  if (r === route && p === playerRoute) return;
   state = null; lastShotSeen = null; ui.placement = null;
   route = r;
+  playerRoute = p;
+  if (ui.profile?.id !== p) ui.profile = null;
   sitOnOpen = false;
   if (connected) openRoute();
   render();
@@ -161,58 +180,155 @@ function onState(s) {
   }
   if (s.phase === 'placement' && s.you >= 0) ensurePlacement();
   if (s.phase === 'battle' && prev?.phase !== 'battle') ui.battleMode = 'shoot';
-  const fx = announceShot(s);
+  if (WEAPON_MODES.has(ui.battleMode) && !(s.me?.left?.[ui.battleMode] > 0)) ui.battleMode = 'shoot';
+  const fx = announceAction(s);
   render();
-  if (fx) playShot(fx);
+  if (fx) playAction(fx);
 }
 
 // ---------------------------------------------------------------- announcements
-/** Explosion / splash on the cell, a banner over the board that was fired at, and a sound. */
-function playShot({ ls, tone }) {
-  const gid = tone === 'mine' ? 'enemy-grid' : tone === 'theirs' ? 'own-grid' : `watch-${1 - ls.by}`;
-  const board = document.getElementById(gid);
-  const cell = board?.querySelector(`[data-r="${ls.r}"][data-c="${ls.c}"]`);
-  const name = cellName(ls.r, ls.c);
-  const kind = ls.result;
-  const g = ls.typeId ? TYPE_BY_ID[ls.typeId].gender : null;
-  const ship = ls.typeId ? shipName(ls.typeId) : '';
-  let title;
-  let sub;
-  if (kind === 'miss') {
-    title = tone === 'theirs' ? t('fxTheyMiss') : t('fxMiss');
-    sub = tone === 'theirs' ? t('theyLastMiss')(name) : t('fxSubMiss')(name);
-  } else if (kind === 'hit') {
-    title = tone === 'theirs' ? t('fxTheyHit') : t('fxHit');
-    sub = tone === 'theirs' ? t('fxSubTheyHit')(name) : t('fxSubHit')(name);
-  } else {
-    title = t('fxSunk')(g);
-    sub = tone === 'theirs' ? t('theyLastSunk')(name, ship, g) : t('fxSubSunk')(ship, g);
+const isHit = (x) => x.result === 'hit' || x.result === 'sunk';
+/** Who did it, for texts: true = you, false = your opponent, or a player's name for watchers. */
+const whoOf = (e) => (state.you < 0 ? playerName(e.by) : e.by === state.you);
+const toneOf = (e) => (state.you < 0 ? 'watch' : e.by === state.you ? 'mine' : 'theirs');
+/** The board an event landed on: the waters of the player who did not act. */
+const gridOf = (e) => document.getElementById(state.you < 0 ? `watch-${1 - e.by}` : e.by === state.you ? 'enemy-grid' : 'own-grid');
+const cellOf = (grid, r, c) => grid?.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+const boardOf = (grid) => grid?.closest('.stretch') || grid;
+const sunkNames = (cells) => cells.filter((x) => x.result === 'sunk').map((x) => shipName(x.typeId).toLowerCase());
+
+/** The one-line shot log in the rail, for any action. */
+function actionText(e) {
+  const who = whoOf(e);
+  const first = e.cells[0];
+  const hits = e.cells.filter(isHit).length;
+  const sunk = sunkNames(e.cells);
+  const extra = sunk.length ? ` · ${sunk.join(', ')}` : '';
+  switch (e.weapon) {
+    case 'bomb': return t('logBomb')(who, cellName(e.area[0], e.area[1]), t('hitsN')(hits)) + extra;
+    case 'torpedo': {
+      const end = e.cells[e.cells.length - 1];
+      const res = end && end.result !== 'miss' ? `${cellName(end.r, end.c)} ${t(end.result === 'sunk' ? 'legendSunk' : 'legendHit')}` : t('torpedoWater');
+      return t('logTorpedo')(who, ROWS[e.row], res) + extra;
+    }
+    case 'seeker': return t('logSeeker')(who, e.col + 1, e.count);
+    case 'mine': return `${state.you < 0 ? `${playerName(e.by)}: ` : ''}${t('logMines')}: ${t('hitsN')(hits)}${extra}`;
+    default: {
+      const cell = cellName(first.r, first.c);
+      const g = first.typeId ? TYPE_BY_ID[first.typeId].gender : null;
+      if (who !== true && who !== false) {
+        const what = first.result === 'miss' ? t('legendMiss') : first.result === 'sunk' ? `${t('sunkStamp')(g)} ${shipName(first.typeId).toLowerCase()}` : t('legendHit');
+        return `${who} → ${cell}: ${what}`;
+      }
+      if (first.result === 'miss') return who ? t('lastMiss')(cell) : t('theyLastMiss')(cell);
+      if (first.result === 'sunk') return who ? t('lastSunk')(cell, shipName(first.typeId), g) : t('theyLastSunk')(cell, shipName(first.typeId), g);
+      return who ? t('lastHit')(cell) : t('theyLastHit')(cell); // a decoy, too, looks like a hit at first
+    }
   }
-  if (tone === 'watch') sub = `${playerName(ls.by)} → ${name}${kind === 'sunk' ? ` · ${ship}` : ''}`;
-  shotEffect({ kind, cell, board: board?.closest('.stretch') || board, title, sub, tone, sound: ui.sound });
 }
 
-function announceShot(s) {
-  const ls = s.lastShot;
-  const sig = ls && `${s.round}:${ls.by}:${ls.r}:${ls.c}`;
-  if (!ls || sig === lastShotSeen) return;
+function announceAction(s) {
+  const la = s.lastAction;
+  // Remember that a state with nothing happening yet was seen, so the round's first action
+  // (often the mines) still plays; only an action already there when the page loads stays quiet.
+  if (!la) { lastShotSeen ??= `${s.round}:none`; return null; }
+  const sig = `${s.round}:${la.seq}`;
+  if (sig === lastShotSeen) return null;
   const first = lastShotSeen === null;
   lastShotSeen = sig;
-  if (first) return;
-  const cell = cellName(ls.r, ls.c);
-  if (s.you < 0) {
-    const g = ls.typeId ? TYPE_BY_ID[ls.typeId].gender : null;
-    const what = ls.result === 'miss' ? t('legendMiss') : ls.result === 'hit' ? t('legendHit') : `${t('sunkStamp')(g)} ${shipName(ls.typeId).toLowerCase()}`;
-    toast(`${playerName(ls.by)} → ${cell}: ${what}`, ls.result === 'miss' ? 'info' : 'hit');
-    return { ls, tone: 'watch' };
+  if (first) return null;
+  const decoys = la.events.flatMap((e) => (e.decoys || []).map(([r, c]) => t('logDecoy')(cellName(r, c))));
+  const text = [...la.events.map(actionText), ...decoys].join(' · ');
+  toast(text, la.events.some((e) => e.cells.some(isHit)) ? 'hit' : 'info');
+  return la;
+}
+
+/** Explosions, splashes, the torpedo run or the lookout's sweep, a banner and a sound. */
+function playAction(la) {
+  const events = la.events;
+  if (events[0].weapon === 'mine') { playMines(events); return; }
+  const e = events[0];
+  const tone = toneOf(e);
+  const who = whoOf(e);
+  const grid = gridOf(e);
+  const board = boardOf(grid);
+  const hits = e.cells.filter(isHit);
+  const kind = e.cells.some((x) => x.result === 'sunk') ? 'sunk' : hits.length ? 'hit' : 'miss';
+  const ownHurt = tone === 'theirs' && hits.length > 0;
+  const sound = (k) => ui.sound && playSound(k);
+  const fxKind = (x) => (x.result === 'miss' ? 'miss' : x.result === 'decoy' ? 'hit' : x.result);
+  const sunkSub = sunkNames(e.cells);
+
+  if (e.weapon === 'shot') {
+    const x = e.cells[0];
+    const name = cellName(x.r, x.c);
+    const g = x.typeId ? TYPE_BY_ID[x.typeId].gender : null;
+    const ship = x.typeId ? shipName(x.typeId) : '';
+    const k = fxKind(x);
+    let title;
+    let sub;
+    if (k === 'miss') {
+      title = tone === 'theirs' ? t('fxTheyMiss') : t('fxMiss');
+      sub = tone === 'theirs' ? t('theyLastMiss')(name) : t('fxSubMiss')(name);
+    } else if (k === 'hit') {
+      title = tone === 'theirs' ? t('fxTheyHit') : t('fxHit');
+      sub = tone === 'theirs' ? t('fxSubTheyHit')(name) : t('fxSubHit')(name);
+    } else {
+      title = t('fxSunk')(g);
+      sub = tone === 'theirs' ? t('theyLastSunk')(name, ship, g) : t('fxSubSunk')(ship, g);
+    }
+    if (tone === 'watch') sub = `${playerName(e.by)} → ${name}${k === 'sunk' ? ` · ${ship}` : ''}`;
+    shotEffect({ kind: k, cell: cellOf(grid, x.r, x.c), board, title, sub, tone, sound: ui.sound });
+  } else if (e.weapon === 'bomb') {
+    e.cells.forEach((x, i) => setTimeout(() => burst(cellOf(grid, x.r, x.c), fxKind(x)), i * 90));
+    banner({ board, title: t('fxBomb'), sub: [t('fxSubBomb')(t('hitsN')(hits.length), who), ...sunkSub].join(' · '), kind, tone, ms: 2400 });
+    shake(board, { buzz: ownHurt, strong: kind === 'sunk' });
+    sound('bomb');
+  } else if (e.weapon === 'torpedo') {
+    const path = torpedoPath(e.row, e.dir, state.settings.size);
+    const end = e.cells[e.cells.length - 1];
+    const stopAt = path.findIndex(([r, c]) => r === end.r && c === end.c);
+    sound('torpedo');
+    torpedoRun(path.slice(0, stopAt + 1).map(([r, c]) => cellOf(grid, r, c)), () => {
+      const struck = end.result !== 'miss';
+      burst(cellOf(grid, end.r, end.c), fxKind(end));
+      const sub = struck ? t('fxSubTorpedoHit')(cellName(end.r, end.c), who) : t('fxSubTorpedoMiss')(ROWS[e.row], who);
+      banner({ board, title: t('fxTorpedo'), sub: [sub, ...sunkSub].join(' · '), kind: struck ? kind : 'miss', tone, ms: struck ? 2200 : 1600 });
+      if (struck) { shake(board, { buzz: ownHurt, strong: kind === 'sunk' }); sound(kind); } else sound('miss');
+    });
+  } else if (e.weapon === 'seeker') {
+    sweep([...Array(state.settings.size).keys()].map((r) => cellOf(grid, r, e.col)));
+    banner({ board, title: t('fxSeeker'), sub: t('fxSubSeeker')(e.col + 1, e.count, who), kind: 'info', tone, ms: 2600 });
+    sound('ping');
   }
-  const mine = ls.by === s.you;
-  let text;
-  if (ls.result === 'miss') text = mine ? t('lastMiss')(cell) : t('theyLastMiss')(cell);
-  else if (ls.result === 'hit') text = mine ? t('lastHit')(cell) : t('theyLastHit')(cell);
-  else { const g = TYPE_BY_ID[ls.typeId].gender; text = mine ? t('lastSunk')(cell, shipName(ls.typeId), g) : t('theyLastSunk')(cell, shipName(ls.typeId), g); }
-  toast(text, ls.result === 'miss' ? 'info' : 'hit');
-  return { ls, tone: mine ? 'mine' : 'theirs' };
+  playDecoys(e, e.weapon === 'torpedo' ? 2200 : 1700);
+}
+
+/** Both minefields go off together when the battle starts. */
+function playMines(events) {
+  let hurt = false;
+  for (const e of events) {
+    const grid = gridOf(e);
+    e.cells.forEach((x, i) => setTimeout(() => burst(cellOf(grid, x.r, x.c), x.result === 'miss' ? 'miss' : x.result === 'decoy' ? 'hit' : x.result), 200 + i * 160));
+    if (toneOf(e) === 'theirs' && e.cells.some(isHit)) { hurt = true; shake(boardOf(grid), { buzz: true }); }
+  }
+  const sum = (e) => (e ? [t('hitsN')(e.cells.filter(isHit).length), ...sunkNames(e.cells)].join(', ') : null);
+  const sub = state.you < 0
+    ? events.map((e) => `${playerName(e.by)}: ${sum(e)}`).join(' · ')
+    : t('fxSubMines')(sum(events.find((e) => e.by === state.you)), sum(events.find((e) => e.by !== state.you)));
+  const any = events.some((e) => e.cells.some(isHit));
+  banner({ board: document.querySelector('.river'), title: t('fxMines'), sub, kind: any ? 'hit' : 'miss', tone: hurt ? 'theirs' : 'mine', ms: 2600 });
+  if (ui.sound) playSound(any ? 'hit' : 'miss');
+  for (const e of events) playDecoys(e, 2000);
+}
+
+/** A decoy unmasked: say so after the shot's own effect. */
+function playDecoys(e, delay) {
+  if (!e.decoys?.length) return;
+  const [r, c] = e.decoys[0];
+  setTimeout(() => banner({
+    board: boardOf(gridOf(e)), title: t('fxDecoy'), sub: t('fxSubDecoy')(cellName(r, c), whoOf(e)), kind: 'decoy', tone: toneOf(e), ms: 2200,
+  }), delay);
 }
 
 function toast(text, kind = 'info') {
@@ -228,24 +344,45 @@ function toast(text, kind = 'info') {
 function ensurePlacement() {
   const key = `lode-place-${route}-${state.round}-${JSON.stringify(state.settings)}`;
   if (ui.placement && ui.placement.key === key) return;
-  const pool = fleetList(state.settings.fleet).map((typeId) => ({ typeId, placed: null }));
+  const arsenal = arsenalOf(state.settings);
+  // decoys sit in the tray with the ships; mines are laid in the enemy's waters
+  const pool = [...fleetList(state.settings.fleet), ...Array(arsenal.decoy).fill(DECOY)].map((typeId) => ({ typeId, placed: null }));
+  let mines = [];
   const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
   if (state.me?.ships) {
     // already submitted: reconstruct from server
     const used = new Set();
-    for (const s of state.me.ships) {
-      const i = pool.findIndex((p, idx) => !used.has(idx) && p.typeId === s.typeId);
-      if (i >= 0) { used.add(i); pool[i].placed = { orientation: s.orientation, row: s.row, col: s.col }; }
-    }
-  } else if (saved && saved.length === pool.length) {
-    saved.forEach((p, i) => { if (p && pool[i].typeId === p.typeId) pool[i].placed = p.placed; });
+    const take = (typeId, placed) => {
+      const i = pool.findIndex((p, idx) => !used.has(idx) && p.typeId === typeId);
+      if (i >= 0) { used.add(i); pool[i].placed = placed; }
+    };
+    for (const s of state.me.ships) take(s.typeId, { orientation: s.orientation, row: s.row, col: s.col });
+    for (const [row, col] of state.me.decoys || []) take(DECOY, { orientation: 0, row, col });
+    mines = state.me.mines || [];
+  } else if (saved && saved.pool?.length === pool.length) {
+    saved.pool.forEach((p, i) => { if (p && pool[i].typeId === p.typeId) pool[i].placed = p.placed; });
+    mines = (saved.mines || []).slice(0, arsenal.mine);
   }
-  ui.placement = { key, pool, selected: null, orientation: 0 };
+  ui.placement = { key, pool, mines, selected: null, orientation: 0 };
   selectNextUnplaced();
 }
 
 function savePlacement() {
-  sessionStorage.setItem(ui.placement.key, JSON.stringify(ui.placement.pool));
+  sessionStorage.setItem(ui.placement.key, JSON.stringify({ pool: ui.placement.pool, mines: ui.placement.mines }));
+}
+
+const minesWanted = () => arsenalOf(state.settings).mine;
+
+/** Lay a mine on an enemy cell, or pick one up again. */
+function toggleMine(r, c) {
+  const pl = ui.placement;
+  if (state.players[state.you]?.ready) return;
+  const i = pl.mines.findIndex(([a, b]) => a === r && b === c);
+  if (i >= 0) pl.mines.splice(i, 1);
+  else if (pl.mines.length < minesWanted()) pl.mines.push([r, c]);
+  else { toast(t('minesFull'), 'info'); return; }
+  savePlacement();
+  render();
 }
 
 function placedShips(exceptIndex = -1) {
@@ -319,13 +456,18 @@ function rotate() {
 }
 
 function randomize() {
-  const ships = randomPlacement(state.settings);
-  if (!ships) return toast(t('errors').bad_settings, 'error');
+  const res = randomPlacement(state.settings, 200, { withDecoys: true });
+  if (!res) return toast(t('errors').bad_settings, 'error');
   const pl = ui.placement;
   pl.pool.forEach((p) => { p.placed = null; });
-  for (const s of ships) {
-    const i = pl.pool.findIndex((p) => !p.placed && p.typeId === s.typeId);
-    pl.pool[i].placed = { orientation: s.orientation, row: s.row, col: s.col };
+  const fill = (typeId, placed) => { pl.pool.find((p) => !p.placed && p.typeId === typeId).placed = placed; };
+  for (const s of res.ships) fill(s.typeId, { orientation: s.orientation, row: s.row, col: s.col });
+  for (const [row, col] of res.decoys) fill(DECOY, { orientation: 0, row, col });
+  // mines already laid by hand stay; the rest are laid at random
+  if (pl.mines.length < minesWanted()) {
+    const taken = new Set(pl.mines.map(([r, c]) => `${r},${c}`));
+    const extra = randomCells(minesWanted() + pl.mines.length, state.settings.size).filter(([r, c]) => !taken.has(`${r},${c}`));
+    pl.mines = [...pl.mines, ...extra].slice(0, minesWanted());
   }
   pl.selected = null;
   savePlacement();
@@ -334,14 +476,17 @@ function randomize() {
 
 function clearPlacement() {
   ui.placement.pool.forEach((p) => { p.placed = null; });
+  ui.placement.mines = [];
   selectNextUnplaced();
   savePlacement();
   render();
 }
 
 function submitPlacement() {
-  const ships = ui.placement.pool.filter((p) => p.placed).map((p) => ({ typeId: p.typeId, ...p.placed }));
-  send({ type: 'place', ships });
+  const placed = ui.placement.pool.filter((p) => p.placed);
+  const ships = placed.filter((p) => p.typeId !== DECOY).map((p) => ({ typeId: p.typeId, ...p.placed }));
+  const decoys = placed.filter((p) => p.typeId === DECOY).map((p) => [p.placed.row, p.placed.col]);
+  send({ type: 'place', ships, decoys, mines: ui.placement.mines });
 }
 
 // ---------------------------------------------------------------- rendering helpers
@@ -349,10 +494,16 @@ function submitPlacement() {
  * A water grid. Every item is placed explicitly so ship sprites can span cells underneath
  * the (transparent) cell buttons. `sprites`: [{ typeId, cells, cls }].
  */
-function gridHTML(id, size, cellFn, { interactive = false, label = '', sprites = [] } = {}) {
+function gridHTML(id, size, cellFn, { interactive = false, label = '', sprites = [], scans = [] } = {}) {
   const at = (r, c) => `grid-row:${r + 2};grid-column:${c + 2}`;
+  const counted = new Map(scans.map((s) => [s.col, s.count]));
   let h = `<div class="grid" id="${id}" role="grid" aria-label="${esc(label)}">`;
-  for (let c = 0; c < size; c++) h += `<span class="lab" style="grid-row:1;grid-column:${c + 2}" aria-hidden="true">${c + 1}</span>`;
+  for (let c = 0; c < size; c++) {
+    // a lookout's count sits on the column's label, where the bank is
+    h += counted.has(c)
+      ? `<span class="lab scanned" style="grid-row:1;grid-column:${c + 2}" title="${esc(t('scanLabel')(c + 1, counted.get(c)))}"><span aria-hidden="true">${c + 1}</span><b class="scan-count" aria-label="${esc(t('scanLabel')(c + 1, counted.get(c)))}">${counted.get(c)}</b></span>`
+      : `<span class="lab" style="grid-row:1;grid-column:${c + 2}" aria-hidden="true">${c + 1}</span>`;
+  }
   for (let r = 0; r < size; r++) h += `<span class="lab" style="grid-row:${r + 2};grid-column:1" aria-hidden="true">${ROWS[r]}</span>`;
   for (const s of sprites) {
     const rs = s.cells.map((p) => p[0]), cs = s.cells.map((p) => p[1]);
@@ -413,6 +564,12 @@ const ICON = {
   minus: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   plus: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   check: '<svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  // arsenal
+  bomb: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" fill="currentColor"/><rect x="13" y="3" width="8" height="8" fill="currentColor"/><rect x="3" y="13" width="8" height="8" fill="currentColor"/><rect x="13" y="13" width="8" height="8" fill="currentColor"/></svg>',
+  torpedo: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h3M3 9l2 3-2 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M6 9.5h11.5a2.5 2.5 0 0 1 0 5H6z" fill="currentColor"/><path d="M20 12h2.5" stroke="currentColor" stroke-width="1.8"/></svg>',
+  seeker: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="14" r="4.2" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="17" cy="14" r="4.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M5 10l2-5h3l1 5M19 10l-2-5h-3l-1 5M11 13h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  decoy: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="13" width="18" height="7" rx="2" fill="currentColor"/><path d="M11 13V3" stroke="currentColor" stroke-width="2"/><path d="M11 3.5l7 2.5-7 2.5z" fill="currentColor"/></svg>',
+  mine: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M5.3 5.3l2.8 2.8M15.9 15.9l2.8 2.8M18.7 5.3l-2.8 2.8M8.1 15.9l-2.8 2.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 };
 
 const keySet = (list) => new Set(list.map(([r, c]) => `${r},${c}`));
@@ -427,6 +584,7 @@ function render() {
 
 function signText() {
   if (!auth) return { title: t('loginSign'), body: t('loginSignBody'), tone: 'info' };
+  if (!route && playerRoute) return { title: t('profile'), body: t('profileSign'), tone: 'info' };
   if (!route) return { title: t('harbour'), body: t('harbourSign'), tone: 'info' };
   if (!state) return { title: t('loading'), body: '', tone: 'info' };
   if (state.you < 0) return watchSign();
@@ -513,12 +671,15 @@ function renderRail() {
 
   $('#leave').hidden = !route || !state || state.you < 0;
   $('#leave').textContent = t('leave');
-  $('#to-lobby').hidden = !auth || !route;
+  $('#to-lobby').hidden = !auth || (!route && !playerRoute);
   $('#to-lobby').textContent = t('backToHarbour');
   $('#room').hidden = !route || !state;
   $('#room').textContent = route && state ? state.name : '';
   $('#who').hidden = !auth || !!route;
   $('#who').textContent = auth ? auth.user.name : '';
+  $('#who').title = t('myProfile');
+  $('#who').setAttribute('aria-label', auth ? `${t('myProfile')}: ${auth.user.name}` : '');
+  $('#who').setAttribute('aria-current', String(!!auth && playerRoute === auth.user.id));
   $('#logout').hidden = !auth || !!route;
   $('#logout').textContent = t('signOut');
 }
@@ -536,8 +697,18 @@ function rosterHTML() {
     return { id: s.typeId, orientation: s.orientation, hitKeys, sunk: s.hits.length === shape.length };
   });
   const li = (x, mineSide) => `<li class="${x.sunk ? 'is-sunk' : ''}">${hullHTML(x.id, mineSide ? { orientation: 0, hitKeys: x.hitKeys && remapHits(x), sunk: x.sunk } : { sunk: x.sunk })}<span class="ship-name">${esc(shipName(x.id))}</span>${x.sunk ? `<span class="stamp">${esc(t('sunkStamp')(TYPE_BY_ID[x.id].gender))}</span>` : ''}</li>`;
+  const kit = kitHTML(state.enemy?.left);
   return `<div><h2>${esc(t('enemyFleet'))}</h2><ul>${enemy.map((x) => li(x, false)).join('')}</ul></div>
+    ${kit ? `<div><h2>${esc(t('enemyArsenal'))}</h2>${kit}</div>` : ''}
     <div class="mine"><h2>${esc(t('yourFleet'))}</h2><ul>${mine.map((x) => li(x, true)).join('')}</ul></div>`;
+}
+
+/** The weapons a player has left (bomb, torpedo, lookout), as small counted chips. */
+function kitHTML(left) {
+  const arsenal = arsenalOf(state.settings);
+  const ws = FIRED_WEAPONS.filter((w) => arsenal[w] > 0);
+  if (!left || !ws.length) return '';
+  return `<ul class="kit">${ws.map((w) => `<li class="${left[w] ? '' : 'is-spent'}">${ICON[w]}<span>${esc(t('weapon')[w])}</span><b>${left[w]}</b></li>`).join('')}</ul>`;
 }
 
 /** Hull drawings use orientation 0; translate hit positions from the placed orientation. */
@@ -563,13 +734,14 @@ function renderStage() {
     .map((i) => [i.id, i.value, i.selectionStart, i.selectionEnd]);
 
   if (!auth) stage.innerHTML = loginHTML();
+  else if (!route && playerRoute) stage.innerHTML = profileHTML();
   else if (!route) stage.innerHTML = lobbyHTML();
   else if (!state) stage.innerHTML = '';
   else if (state.you < 0) stage.innerHTML = watchHTML();
   else stage.innerHTML = ({
     waiting: waitingHTML, settings: settingsHTML, placement: placementHTML, battle: battleHTML, over: battleHTML,
   })[state.phase]();
-  stage.dataset.phase = !auth ? 'login' : !route ? 'lobby' : state?.you < 0 ? 'watch' : state?.phase || '';
+  stage.dataset.phase = !auth ? 'login' : !route ? (playerRoute ? 'profile' : 'lobby') : state?.you < 0 ? 'watch' : state?.phase || '';
   for (const [id, v, s0, s1] of typed) {
     const el = document.getElementById(id);
     if (!el) continue;
@@ -583,6 +755,7 @@ function renderStage() {
     $(`#${gid} [data-r="${r}"][data-c="${c}"]`)?.focus();
   } else if (focusId) document.getElementById(focusId)?.focus();
   if (state?.phase === 'placement' && state.you >= 0) updatePreview();
+  if (state?.phase === 'battle' && state.you >= 0) updateAim();
 }
 
 // ---- waiting
@@ -598,6 +771,26 @@ function waitingHTML() {
 
 const playerName = (i) => state?.players[i]?.name || t('player')(i + 1);
 
+/** Cells struck by player `by` in the latest action (a torpedo's open-water wake left out). */
+function lastKeys(by) {
+  const out = new Set();
+  for (const e of state.lastAction?.events || []) {
+    if (e.by !== by) continue;
+    for (const x of e.cells) if (!x.wake) out.add(`${x.r},${x.c}`);
+  }
+  return out;
+}
+
+/** How a struck (or deduced) cell of someone's waters is drawn, as everyone who fired there knows it. */
+function shotCell(shot, k, { sunkCells, autoWater, marks = null }) {
+  if (shot === 'hit') return sunkCells.has(k) ? { cls: 'sunk', name: t('legendSunk') } : { cls: 'hit', name: t('legendHit') };
+  if (shot === 'decoy') return { cls: 'decoy', name: t('legendDecoy') };
+  if (shot === 'miss') return { cls: 'miss', name: t('legendMiss') };
+  if (autoWater.has(k)) return { cls: 'auto', name: t('legendAuto') };
+  if (marks?.has(k)) return { cls: 'mark', name: t('legendMark') };
+  return { cls: '', name: '' };
+}
+
 /** A watcher's view of player i's waters: every shot fired at them, ships only once sunk (or at the end). */
 function watchBoardHTML(i) {
   const b = state.spectate?.[i];
@@ -612,23 +805,24 @@ function watchBoardHTML(i) {
   }
   const afloat = over && b?.ships ? b.ships.filter((x) => !b.sunk.some((y) => JSON.stringify(y.cells) === JSON.stringify(x.cells))) : [];
   const revealed = new Set(afloat.flatMap((x) => x.cells.map(([r, c]) => `${r},${c}`)));
-  const ls = state.lastShot;
+  const last = lastKeys(1 - i);
+  const mines = keySet(b?.mines || []);
   const grid = gridHTML(`watch-${i}`, size, (r, c) => {
     const k = `${r},${c}`;
-    const shot = shots.get(k);
-    let cls = '';
-    let name = '';
-    if (shot === 'hit') { cls = sunkCells.has(k) ? 'sunk' : 'hit'; name = t(sunkCells.has(k) ? 'legendSunk' : 'legendHit'); }
-    else if (shot === 'miss') { cls = 'miss'; name = t('legendMiss'); }
-    else if (autoWater.has(k)) { cls = 'auto'; name = t('legendAuto'); }
-    if (!shot && revealed.has(k)) { cls += ' revealed'; name = t('legendShip'); }
-    if (ls && ls.by !== i && ls.r === r && ls.c === c) cls += ' last';
-    return { cls, name };
+    const { cls, name } = shotCell(shots.get(k), k, { sunkCells, autoWater });
+    let out = cls;
+    let label = name;
+    if (!shots.get(k) && revealed.has(k)) { out += ' revealed'; label = t('legendShip'); }
+    if (mines.has(k)) { out += ' mine-at'; label = [label, t('legendMine')].filter(Boolean).join(', '); }
+    if (last.has(k)) out += ' last';
+    return { cls: out, name: label };
   }, {
     label: playerName(i),
+    scans: b?.scans || [],
     sprites: [
       ...(b?.sunk || []).map((x) => ({ typeId: x.typeId, cells: x.cells, cls: 'is-sunk' })),
       ...afloat.map((x) => ({ typeId: x.typeId, cells: x.cells, cls: 'is-revealed' })),
+      ...(over ? (b?.decoys || []).map(([r, c]) => ({ typeId: DECOY, cells: [[r, c]], cls: 'is-revealed' })) : []),
     ],
   });
   const hits = (b?.incoming || []).filter((x) => x[2] === 'hit').length;
@@ -647,7 +841,7 @@ function watchRosterHTML() {
     if (!b?.fleetLeft) return '';
     const list = [...b.fleetLeft.map((id) => ({ id, sunk: false })), ...b.sunk.map((s) => ({ id: s.typeId, sunk: true }))]
       .sort((x, y) => SHIP_TYPES.findIndex((s) => s.id === x.id) - SHIP_TYPES.findIndex((s) => s.id === y.id) || x.sunk - y.sunk);
-    return `<div><h2>${esc(playerName(i))}</h2><ul>${list.map((x) => `<li class="${x.sunk ? 'is-sunk' : ''}">${hullHTML(x.id, { sunk: x.sunk })}<span class="ship-name">${esc(shipName(x.id))}</span>${x.sunk ? `<span class="stamp">${esc(t('sunkStamp')(TYPE_BY_ID[x.id].gender))}</span>` : ''}</li>`).join('')}</ul></div>`;
+    return `<div><h2>${esc(playerName(i))}</h2><ul>${list.map((x) => `<li class="${x.sunk ? 'is-sunk' : ''}">${hullHTML(x.id, { sunk: x.sunk })}<span class="ship-name">${esc(shipName(x.id))}</span>${x.sunk ? `<span class="stamp">${esc(t('sunkStamp')(TYPE_BY_ID[x.id].gender))}</span>` : ''}</li>`).join('')}</ul>${kitHTML(state.spectate?.[1 - i]?.left)}</div>`;
   };
   const canSit = state.phase === 'waiting' && state.players.some((p) => !p);
   return `<p class="watch-note">${esc(t('watchNote'))}</p>${canSit ? `<button class="btn primary wide" data-open="${esc(route)}" data-sit="1">${esc(t('joinGame'))}</button>` : ''}${fleet(0)}${fleet(1)}`;
@@ -665,6 +859,60 @@ function loginHTML() {
       <p class="fine">${esc(t('loginNote'))}</p>
     </form></div>`;
   return sceneHTML({ own: null, enemy: null, extra: card });
+}
+
+// ---- logbook (player profile)
+const locale = () => (lang === 'sk' ? 'sk-SK' : 'en-GB');
+const pct = (n) => (n === null || n === undefined ? t('noStats') : `${n} %`);
+
+function profileHTML() {
+  const p = ui.profile;
+  if (!p) return sceneHTML({ own: null, enemy: null, extra: `<section class="harbour logbook"><p class="harbour-empty pad">${esc(connected ? t('loading') : t('reconnecting'))}</p></section>` });
+  const since = new Date(p.since).toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' });
+  const mine = auth && p.id === auth.user.id;
+  const stat = (label, value, note = '') => `<div><dt>${esc(label)}</dt><dd>${value}${note ? `<small>${esc(note)}</small>` : ''}</dd></div>`;
+  const headline = `<dl class="headline">
+      ${stat(t('statWins'), `${p.wins}`, ` / ${p.games}`)}
+      ${stat(t('statWinRate'), esc(pct(p.winRate)))}
+      ${stat(t('statAccuracy'), esc(pct(p.accuracy)))}
+    </dl>`;
+  const numbers = `<dl class="stat-grid">
+      ${stat(t('statSunk'), p.sunk)}
+      ${stat(t('statLost'), p.shipsLost)}
+      ${stat(t('shots'), p.shots)}
+      ${stat(t('hits'), p.hits)}
+      ${stat(t('statStreak'), p.streak)}
+      ${stat(t('statBestStreak'), p.bestStreak)}
+      ${stat(t('statFastest'), p.fastestWin === null ? esc(t('noStats')) : esc(t('shotsN')(p.fastestWin)))}
+    </dl>`;
+  const kit = [['bomb', t('statBombs'), p.bomb], ['torpedo', t('statTorpedoes'), p.torpedo], ['seeker', t('statSeekers'), p.seeker],
+    ['mine', t('statMineHits'), p.mineHits], ['decoy', t('statDecoyHits'), p.decoyHits]]
+    .map(([icon, label, n]) => `<li>${ICON[icon]}<span>${esc(label)}</span><b>${n}</b></li>`).join('');
+  const nameBtn = (id, name) => `<button class="name-link" data-player="${esc(id)}" aria-label="${esc(t('openProfile')(name))}">${esc(name)}</button>`;
+  const rivals = p.rivals.length
+    ? `<ul class="rivals">${p.rivals.map((r) => `<li>${nameBtn(r.id, r.name)}<span class="score"><b class="w">${r.wins}</b> : <b class="l">${r.losses}</b></span></li>`).join('')}</ul>`
+    : `<p class="harbour-empty">${esc(t('rivalsEmpty'))}</p>`;
+  const recent = p.recent.length
+    ? `<ul class="recent">${p.recent.map((g) => `<li data-tone="${g.won ? 'go' : 'stop'}">
+        <span class="when">${esc(new Date(g.at).toLocaleDateString(locale(), { day: 'numeric', month: 'numeric', year: '2-digit' }))}</span>
+        <span class="opp">${nameBtn(g.opponentId, g.opponent)}<small>${esc(g.room)}</small></span>
+        <span class="berth-status"><span class="lamp" aria-hidden="true"></span>${esc(t(g.won ? 'resultWon' : 'resultLost'))}</span>
+        <span class="line">${esc(t('recentLine')(g.shots, g.hits))}</span>
+      </li>`).join('')}</ul>`
+    : `<p class="harbour-empty">${esc(t('recentEmpty'))}</p>`;
+  const board = `<section class="harbour logbook" aria-labelledby="log-title">
+      <header class="harbour-head">
+        <div><p class="kicker">${esc(mine ? t('myProfile') : t('profile'))}</p><h1 id="log-title">${esc(p.name)}</h1><p>${esc(t('memberSince')(since))}</p></div>
+        ${headline}
+      </header>
+      <section class="berths">${numbers}</section>
+      <section class="berths"><h2>${esc(t('statArsenal'))}</h2><ul class="kit wide">${kit}</ul></section>
+      <div class="log-cols">
+        <section class="berths"><h2>${esc(t('rivals'))} <span>${p.rivals.length}</span></h2>${rivals}</section>
+        <section class="berths"><h2>${esc(t('recentGames'))} <span>${p.recent.length}</span></h2>${recent}</section>
+      </div>
+    </section>`;
+  return sceneHTML({ own: null, enemy: null, extra: board });
 }
 
 // ---- harbour (lobby)
@@ -704,7 +952,7 @@ function berthHTML(r) {
   const seat = r.players.findIndex((p) => p && p.userId === me);
   const [tone, status] = berthStatus(r, seat);
   const crew = (p) => (p
-    ? `<span class="crew${p.connected ? ' on' : ''}"><span class="dot${p.connected ? ' on' : ''}" aria-hidden="true"></span>${esc(p.name)}${p.userId === me ? ` <small>${esc(t('youShort'))}</small>` : ''}</span>`
+    ? `<span class="crew${p.connected ? ' on' : ''}"><span class="dot${p.connected ? ' on' : ''}" aria-hidden="true"></span><button class="name-link" data-player="${esc(p.userId)}" aria-label="${esc(t('openProfile')(p.name))}">${esc(p.name)}</button>${p.userId === me ? ` <small>${esc(t('youShort'))}</small>` : ''}</span>`
     : `<span class="crew free">${esc(t('freeSeat'))}</span>`);
   const free = r.phase === 'waiting' && r.players.some((p) => !p);
   const actions = seat >= 0
@@ -744,7 +992,30 @@ function diffSettings(a, b) {
   if (a.size !== b.size) out.push(`${t('gridSize')}: ${a.size}×${a.size} → ${b.size}×${b.size}`);
   for (const ty of SHIP_TYPES) if ((a.fleet[ty.id] || 0) !== (b.fleet[ty.id] || 0)) out.push(`${ty.name[lang]}: ${a.fleet[ty.id] || 0} → ${b.fleet[ty.id] || 0}`);
   if (a.hitAgain !== b.hitAgain) out.push(`${t('turnRule')}: ${b.hitAgain ? t('hitAgain') : t('strictTurns')}`);
+  const A = arsenalOf(a), B = arsenalOf(b);
+  for (const w of WEAPONS) if (A[w] !== B[w]) out.push(`${t('weaponPlural')[w]}: ${A[w]} → ${B[w]}`);
   return out;
+}
+
+function arsenalFieldHTML(s, d, locked) {
+  const S = arsenalOf(s), D = arsenalOf(d);
+  const rows = WEAPONS.map((w) => {
+    const v = D[w];
+    const changed = v !== S[w];
+    return `<li class="${v ? '' : 'is-zero'}${changed ? ' is-changed' : ''}">
+      <span class="weapon-icon">${ICON[w]}</span>
+      <span class="ship-name">${esc(t('weapon')[w])}<small>${esc(t('weaponHelp')[w])}</small></span>
+      <span class="stepper">
+        <button class="step" data-weapon="${w}" data-delta="-1" aria-label="${esc(t('fewer'))}: ${esc(t('weaponPlural')[w])}" ${locked || v <= 0 ? 'disabled' : ''}>${ICON.minus}</button>
+        <output aria-live="polite">${v}</output>
+        <button class="step" data-weapon="${w}" data-delta="1" aria-label="${esc(t('more'))}: ${esc(t('weaponPlural')[w])}" ${locked || v >= LIMITS.maxWeapon ? 'disabled' : ''}>${ICON.plus}</button>
+      </span></li>`;
+  }).join('');
+  return `<fieldset class="arsenal-set" ${locked ? 'disabled' : ''}>
+      <legend>${esc(t('arsenal'))}</legend>
+      <ul>${rows}</ul>
+      <p class="rule-note">${esc(t('arsenalNote'))}</p>
+    </fieldset>`;
 }
 
 function settingsHTML() {
@@ -806,6 +1077,7 @@ function settingsHTML() {
           <p class="rule-note">${esc(t('noTouch'))}</p>
         </fieldset>
       </div>
+      ${arsenalFieldHTML(s, d, locked)}
     </div>
     <div class="actions bar">
       ${dirty && !locked
@@ -824,15 +1096,29 @@ function placementHTML() {
   const sprites = placedShips().map((x) => ({ typeId: x.typeId, cells: x.cells }));
   const grid = gridHTML('own-grid', state.settings.size, () => ({}), { interactive: !ready, label: t('yourFleet'), sprites });
   const own = `<div class="board-head"><h2>${esc(t('yourFleet'))}</h2></div>${grid}`;
-  const enemy = `<div class="board-head"><h2>${esc(t('enemyWaters'))}</h2></div>${gridHTML('fog-grid', state.settings.size, () => ({}), { label: t('enemyWaters') })}`;
-  return sceneHTML({ own, enemy, middle: 'fog' });
+  // mines are laid in the enemy's waters, which are otherwise still fog
+  const wanted = minesWanted();
+  const mines = keySet(ui.placement.mines);
+  const fog = gridHTML('fog-grid', state.settings.size, (r, c) => (mines.has(`${r},${c}`) ? { cls: 'mine-set', name: t('legendMine') } : {}), {
+    interactive: wanted > 0 && !ready, label: t('enemyWaters'),
+  });
+  const head = wanted
+    ? `<div class="board-head"><h2>${esc(t('enemyWaters'))}</h2><span class="tally">${ICON.mine} <b>${ui.placement.mines.length}</b> / ${wanted}</span></div>`
+    : `<div class="board-head"><h2>${esc(t('enemyWaters'))}</h2></div>`;
+  return sceneHTML({ own, enemy: head + fog, middle: wanted ? 'fog minefield' : 'fog' });
 }
 
 /** Ship tray and placement actions, shown in the rail while placing. */
 function trayPanelHTML() {
   const pl = ui.placement;
   const ready = state.players[state.you]?.ready;
-  const allPlaced = pl.pool.every((p) => p.placed);
+  const wanted = minesWanted();
+  const allPlaced = pl.pool.every((p) => p.placed) && pl.mines.length === wanted;
+  const mines = wanted ? `<div class="tray-mines">
+      <h2>${esc(t('minesToPlace'))}</h2>
+      <p class="mine-row" aria-label="${esc(`${pl.mines.length} / ${wanted}`)}">${Array.from({ length: wanted }, (_, i) => `<span class="${i < pl.mines.length ? 'is-set' : ''}">${ICON.mine}</span>`).join('')}</p>
+      <p class="hint">${esc(pl.mines.length < wanted ? t('minesHint')(pl.mines.length, wanted) : t('minesFull'))}</p>
+    </div>` : '';
   return `<h2>${esc(t('toPlace'))}</h2>
     <p class="hint">${esc(ready ? t('placementWait') : allPlaced && pl.selected === null ? t('allPlaced') : t('pickHint'))}</p>
     <div class="actions">
@@ -843,7 +1129,8 @@ function trayPanelHTML() {
            <button class="btn" id="random">${esc(t('random'))}</button>
            <button class="btn" id="clear">${esc(t('clear'))}</button>`}
     </div>
-    <div id="tray-list">${trayHTML()}</div>`;
+    <div id="tray-list">${trayHTML()}</div>
+    ${mines}`;
 }
 
 function trayHTML() {
@@ -879,22 +1166,37 @@ function battleHTML() {
   const over = state.phase === 'over';
   const myTurn = state.phase === 'battle' && state.turn === state.you;
   const me = state.me || { ships: [], shots: [], marks: [], incoming: [] };
+  const arsenal = arsenalOf(state.settings);
 
-  // own board
+  // own board: your ships and decoys, what was fired at them, the enemy's mines and lookout counts
   const ownShip = new Map();
   (me.ships || []).forEach((s) => s.cells.forEach(([r, c]) => ownShip.set(`${r},${c}`, s)));
+  const ownDecoys = keySet(me.decoys || []);
   const incoming = new Map(me.incoming.map(([r, c, v]) => [`${r},${c}`, v]));
+  const theirMines = keySet(me.enemyMines || []);
+  const theirLast = lastKeys(1 - state.you);
   const ownGrid = gridHTML('own-grid', size, (r, c) => {
     const k = `${r},${c}`;
     const s = ownShip.get(k);
     const shot = incoming.get(k);
     const sunk = s && s.hits.length === s.cells.length;
-    let cls = s ? 'ship' : '';
+    let cls = s || ownDecoys.has(k) ? 'ship' : '';
     if (shot === 'hit') cls += sunk ? ' sunk' : ' hit';
+    else if (shot === 'decoy') cls += ' decoy';
     else if (shot === 'miss') cls += ' miss';
-    if (state.lastShot && state.lastShot.by !== state.you && state.lastShot.r === r && state.lastShot.c === c) cls += ' last';
-    return { cls, name: [s && shipName(s.typeId), shot && t(shot === 'hit' ? (sunk ? 'legendSunk' : 'legendHit') : 'legendMiss')].filter(Boolean).join(', ') };
-  }, { label: t('yourFleet'), sprites: (me.ships || []).map((x) => ({ typeId: x.typeId, cells: x.cells, cls: x.hits.length === x.cells.length ? 'is-sunk' : '' })) });
+    if (theirMines.has(k)) cls += ' mine-at';
+    if (theirLast.has(k)) cls += ' last';
+    const what = s ? shipName(s.typeId) : ownDecoys.has(k) ? t('legendDecoy') : '';
+    const res = shot && t(shot === 'hit' ? (sunk ? 'legendSunk' : 'legendHit') : shot === 'decoy' ? 'legendDecoy' : 'legendMiss');
+    return { cls, name: [what, res, theirMines.has(k) && t('legendMine')].filter(Boolean).join(', ') };
+  }, {
+    label: t('yourFleet'),
+    scans: me.enemyScans || [],
+    sprites: [
+      ...(me.ships || []).map((x) => ({ typeId: x.typeId, cells: x.cells, cls: x.hits.length === x.cells.length ? 'is-sunk' : '' })),
+      ...(me.decoys || []).map(([r, c]) => ({ typeId: DECOY, cells: [[r, c]], cls: incoming.get(`${r},${c}`) === 'decoy' ? 'is-found' : 'is-decoy' })),
+    ],
+  });
 
   // enemy board
   const shots = new Map(me.shots.map(([r, c, v]) => [`${r},${c}`, v]));
@@ -907,31 +1209,49 @@ function battleHTML() {
   }
   const revealed = new Set();
   if (over && state.enemy?.ships) state.enemy.ships.forEach((s) => s.cells.forEach(([r, c]) => revealed.add(`${r},${c}`)));
+  const myMines = keySet(me.mines || []);
+  const myLast = lastKeys(state.you);
 
   const enemyGrid = gridHTML('enemy-grid', size, (r, c) => {
     const k = `${r},${c}`;
     const shot = shots.get(k);
-    let cls = '';
-    let name = '';
-    if (shot === 'hit') { cls = sunkCells.has(k) ? 'sunk' : 'hit'; name = t(sunkCells.has(k) ? 'legendSunk' : 'legendHit'); }
-    else if (shot === 'miss') { cls = 'miss'; name = t('legendMiss'); }
-    else if (autoWater.has(k)) { cls = 'auto'; name = t('legendAuto'); }
-    else if (marks.has(k)) { cls = 'mark'; name = t('legendMark'); }
+    let { cls, name } = shotCell(shot, k, { sunkCells, autoWater, marks });
     if (!shot && revealed.has(k)) { cls += ' revealed'; name = t('legendShip'); }
-    if (state.lastShot && state.lastShot.by === state.you && state.lastShot.r === r && state.lastShot.c === c) cls += ' last';
+    if (myMines.has(k)) { cls += ' mine-at'; name = [name, t('legendMine')].filter(Boolean).join(', '); }
+    if (myLast.has(k)) cls += ' last';
     return { cls, name, disabled: !!shot || over };
   }, {
     interactive: true,
     label: t('enemyWaters'),
+    scans: me.scans || [],
     sprites: [
       ...(state.enemy?.sunk || []).map((x) => ({ typeId: x.typeId, cells: x.cells, cls: 'is-sunk' })),
       ...(over && state.enemy?.ships ? state.enemy.ships.filter((x) => !(state.enemy.sunk || []).some((y) => JSON.stringify(y.cells) === JSON.stringify(x.cells))).map((x) => ({ typeId: x.typeId, cells: x.cells, cls: 'is-revealed' })) : []),
+      ...(over ? (state.enemy?.decoys || []).map(([r, c]) => ({ typeId: DECOY, cells: [[r, c]], cls: shots.get(`${r},${c}`) === 'decoy' ? 'is-found' : 'is-revealed' })) : []),
     ],
   });
 
   const hits = me.shots.filter((x) => x[2] === 'hit').length;
-  const legend = [['ship', 'legendShip'], ['hit', 'legendHit'], ['sunk', 'legendSunk'], ['miss', 'legendMiss'], ['mark', 'legendMark'], ['auto', 'legendAuto']]
+  const legend = [['ship', 'legendShip'], ['hit', 'legendHit'], ['sunk', 'legendSunk'], ['miss', 'legendMiss'], ['mark', 'legendMark'], ['auto', 'legendAuto'],
+    ...(arsenal.decoy ? [['decoy', 'legendDecoy']] : []), ...(arsenal.mine ? [['mine-at', 'legendMine']] : [])]
     .map(([cls, k]) => `<li><span class="cell ${cls}" aria-hidden="true"></span>${esc(t(k))}</li>`).join('');
+
+  // the arsenal: weapons used instead of a shot, chosen like a mode
+  const ws = FIRED_WEAPONS.filter((w) => arsenal[w] > 0);
+  const weaponBtn = (w) => {
+    const n = me.left?.[w] ?? 0;
+    return `<button role="radio" class="weapon" data-mode="${w}" aria-checked="${ui.battleMode === w}" ${n ? '' : 'disabled'} aria-label="${esc(t('useWeapon')(t('weapon')[w], n))}" title="${esc(t('weaponHelp')[w])}">${ICON[w]}<span>${esc(t('weapon')[w])}</span><b>${n}</b></button>`;
+  };
+  const aiming = WEAPON_MODES.has(ui.battleMode);
+  const dirBtn = ui.battleMode === 'torpedo'
+    ? `<button class="btn dir" id="torpedo-dir" aria-label="${esc(t('torpedoDir'))}">${esc(ui.torpedoDir === 'left' ? t('fromRight') : t('fromLeft'))} <kbd>R</kbd></button>` : '';
+  const controls = `<div class="segmented" role="radiogroup" aria-label="${esc(t('modeShoot'))} / ${esc(t('modeMark'))}">
+      <button role="radio" data-mode="shoot" aria-checked="${ui.battleMode === 'shoot'}">${esc(t('modeShoot'))}</button>
+      <button role="radio" data-mode="mark" aria-checked="${ui.battleMode === 'mark'}">${esc(t('modeMark'))} <kbd>M</kbd></button>
+    </div>
+    ${ws.length ? `<div class="segmented arsenal-bar" role="radiogroup" aria-label="${esc(t('arsenal'))}">${ws.map(weaponBtn).join('')}</div>` : ''}
+    ${dirBtn}
+    <span class="hint${aiming ? ' aim-hint' : ''}">${esc(aiming ? t('weaponAim')[ui.battleMode] : t('markHint'))}</span>`;
 
   const enemy = `<div class="board-head">
         <h2>${esc(t('enemyWaters'))}</h2>
@@ -941,15 +1261,34 @@ function battleHTML() {
       <div class="board-foot">
         ${over
           ? (state.players[state.you]?.wantsRematch ? `<span class="pending">${esc(t('rematchWait'))}</span>` : `<button class="btn primary" id="rematch">${esc(t('rematch'))}</button>`)
-          : `<div class="segmented" role="radiogroup" aria-label="${esc(t('modeShoot'))} / ${esc(t('modeMark'))}">
-              <button role="radio" data-mode="shoot" aria-checked="${ui.battleMode === 'shoot'}">${esc(t('modeShoot'))}</button>
-              <button role="radio" data-mode="mark" aria-checked="${ui.battleMode === 'mark'}">${esc(t('modeMark'))} <kbd>M</kbd></button>
-            </div>
-            <span class="hint">${esc(t('markHint'))}</span>`}
+          : controls}
       </div>`;
   const own = `<div class="board-head"><h2>${esc(t('yourFleet'))}</h2></div>${ownGrid}
       <details class="legend"><summary>${esc(t('legend'))}</summary><ul>${legend}</ul></details>`;
-  return `<div class="battle ${myTurn ? 'my-turn' : ''} ${over ? 'is-over' : ''} ${ui.battleMode === 'mark' ? 'mode-mark' : ''}">${sceneHTML({ own, enemy })}</div>`;
+  const mode = ui.battleMode === 'mark' ? 'mode-mark' : aiming ? `mode-weapon mode-${ui.battleMode}` : '';
+  return `<div class="battle ${myTurn ? 'my-turn' : ''} ${over ? 'is-over' : ''} ${mode}">${sceneHTML({ own, enemy })}</div>`;
+}
+
+/** Cells a chosen weapon would strike from the cell under the pointer. */
+function aimCells(r, c) {
+  const size = state.settings.size;
+  if (ui.battleMode === 'bomb') return bombCells(r, c, size);
+  if (ui.battleMode === 'torpedo') return torpedoPath(r, ui.torpedoDir, size);
+  if (ui.battleMode === 'seeker') return [...Array(size).keys()].map((row) => [row, c]);
+  return [];
+}
+
+function updateAim() {
+  const grid = $('#enemy-grid');
+  if (!grid) return;
+  grid.querySelectorAll('.aim').forEach((el) => el.classList.remove('aim', 'aim-head'));
+  if (!ui.aim || !WEAPON_MODES.has(ui.battleMode)) return;
+  const cells = aimCells(ui.aim[0], ui.aim[1]);
+  cells.forEach(([r, c], i) => {
+    const el = grid.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+    el?.classList.add('aim');
+    if (i === 0 && ui.battleMode === 'torpedo') el?.classList.add('aim-head');
+  });
 }
 
 // ---------------------------------------------------------------- events
@@ -962,6 +1301,8 @@ document.addEventListener('click', (e) => {
   if (el.dataset.open) { go(el.dataset.open, { sit: el.dataset.sit !== '0' }); return; }
   if (el.dataset.delete) { if (confirm(t('deleteConfirm')(el.dataset.name))) send({ type: 'delete', room: el.dataset.delete }); return; }
   if (el.id === 'to-lobby') { go(null); return; }
+  if (el.id === 'who') { if (auth) go(null, { player: auth.user.id }); return; }
+  if (el.dataset.player) { go(null, { player: el.dataset.player }); return; }
   if (el.id === 'sound') { ui.sound = !ui.sound; localStorage.setItem('lode-sound', ui.sound ? 'on' : 'off'); render(); return; }
   if (el.id === 'logout') { signOut(); return; }
   if (!state) return;
@@ -988,6 +1329,13 @@ document.addEventListener('click', (e) => {
     case 'rematch': send({ type: 'rematch' }); return;
     default: break;
   }
+  if (el.id === 'torpedo-dir') { ui.torpedoDir = ui.torpedoDir === 'left' ? 'right' : 'left'; render(); return; }
+  if (el.dataset.weapon) {
+    const a = ui.draftSettings.arsenal = arsenalOf(ui.draftSettings);
+    a[el.dataset.weapon] = Math.min(LIMITS.maxWeapon, Math.max(0, a[el.dataset.weapon] + Number(el.dataset.delta)));
+    render();
+    return;
+  }
   if (el.dataset.ship) {
     const f = ui.draftSettings.fleet;
     f[el.dataset.ship] = Math.min(LIMITS.maxPerType, Math.max(0, (f[el.dataset.ship] || 0) + Number(el.dataset.delta)));
@@ -1003,7 +1351,12 @@ document.addEventListener('click', (e) => {
     render();
     return;
   }
-  if (el.dataset.mode) { ui.battleMode = el.dataset.mode; render(); return; }
+  if (el.dataset.mode) {
+    // choosing the weapon that is already chosen puts it away again
+    ui.battleMode = WEAPON_MODES.has(el.dataset.mode) && ui.battleMode === el.dataset.mode ? 'shoot' : el.dataset.mode;
+    render();
+    return;
+  }
   if (el.classList.contains('cell')) onCell(el, e.type);
 });
 
@@ -1012,7 +1365,19 @@ function onCell(el, kind) {
   const c = Number(el.dataset.c);
   const gid = el.closest('.grid').id;
   if (state.phase === 'placement' && gid === 'own-grid') { ui.hover = [r, c]; placeAt(r, c); return; }
+  if (state.phase === 'placement' && gid === 'fog-grid') { toggleMine(r, c); return; }
   if (gid !== 'enemy-grid' || state.phase !== 'battle') return;
+  if (WEAPON_MODES.has(ui.battleMode) && kind !== 'mark') {
+    // a weapon may be aimed across cells already struck; the server says if nothing is left to hit
+    if (state.turn !== state.you) { toast(t('errors').not_your_turn, 'error'); return; }
+    const w = ui.battleMode;
+    const at = w === 'bomb' ? { r, c } : w === 'torpedo' ? { row: r, dir: ui.torpedoDir } : { col: c };
+    send({ type: 'fire', weapon: w, at });
+    ui.battleMode = 'shoot';
+    ui.aim = null;
+    render();
+    return;
+  }
   if (el.getAttribute('aria-disabled') === 'true') return;
   if (kind === 'mark' || ui.battleMode === 'mark') { send({ type: 'mark', r, c }); return; }
   if (state.turn !== state.you) { toast(t('errors').not_your_turn, 'error'); return; }
@@ -1055,12 +1420,23 @@ document.addEventListener('contextmenu', (e) => {
 });
 
 document.addEventListener('pointerover', (e) => {
+  if (state?.phase === 'battle' && WEAPON_MODES.has(ui.battleMode)) {
+    const cell = e.target.closest('#enemy-grid .cell[data-r]');
+    ui.aim = cell ? [Number(cell.dataset.r), Number(cell.dataset.c)] : null;
+    updateAim();
+    return;
+  }
   if (state?.phase !== 'placement') return;
   const cell = e.target.closest('#own-grid .cell[data-r]');
   ui.hover = cell ? [Number(cell.dataset.r), Number(cell.dataset.c)] : null;
   updatePreview();
 });
 document.addEventListener('focusin', (e) => {
+  if (state?.phase === 'battle' && WEAPON_MODES.has(ui.battleMode)) {
+    const cell = e.target.closest('#enemy-grid .cell[data-r]');
+    if (cell) { ui.aim = [Number(cell.dataset.r), Number(cell.dataset.c)]; updateAim(); }
+    return;
+  }
   if (state?.phase !== 'placement') return;
   const cell = e.target.closest('#own-grid .cell[data-r]');
   if (cell) { ui.hover = [Number(cell.dataset.r), Number(cell.dataset.c)]; updatePreview(); }
@@ -1082,6 +1458,12 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (state.phase === 'placement' && (e.key === 'r' || e.key === 'R')) { rotate(); e.preventDefault(); }
+  if (state.phase === 'battle' && ui.battleMode === 'torpedo' && (e.key === 'r' || e.key === 'R')) {
+    ui.torpedoDir = ui.torpedoDir === 'left' ? 'right' : 'left';
+    render();
+    e.preventDefault();
+  }
+  if (state.phase === 'battle' && e.key === 'Escape' && ui.battleMode !== 'shoot') { ui.battleMode = 'shoot'; ui.aim = null; render(); }
   if (state.phase === 'battle' && (e.key === 'm' || e.key === 'M')) {
     if (cell && cell.closest('#enemy-grid')) onCell(cell, 'mark');
     else { ui.battleMode = ui.battleMode === 'mark' ? 'shoot' : 'mark'; render(); }

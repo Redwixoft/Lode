@@ -12,15 +12,47 @@ export const SHIP_TYPES = [
   { id: 'I1', cells: [[0, 0]], name: { sk: 'Kajak', en: 'Kayak' }, gender: 'm' },
 ];
 
-export const TYPE_BY_ID = Object.fromEntries(SHIP_TYPES.map((t) => [t.id, t]));
+// A decoy is a one-cell fake that answers "hit" like a ship. It is not part of the fleet list.
+export const DECOY = 'D1';
+export const DECOY_TYPE = { id: DECOY, cells: [[0, 0]], name: { sk: 'Návnada', en: 'Decoy' }, gender: 'f', decoy: true };
+
+export const TYPE_BY_ID = Object.fromEntries([...SHIP_TYPES, DECOY_TYPE].map((t) => [t.id, t]));
+
+// The arsenal: special weapons. Fired in battle: bomb (2x2), torpedo (along a row), seeker (counts a column).
+// Placed with the fleet: decoys (own waters) and mines (enemy waters, set off when the battle starts).
+export const WEAPONS = ['bomb', 'torpedo', 'seeker', 'decoy', 'mine'];
+export const FIRED_WEAPONS = ['bomb', 'torpedo', 'seeker'];
+export const NO_ARSENAL = { bomb: 0, torpedo: 0, seeker: 0, decoy: 0, mine: 0 };
 
 export const DEFAULT_SETTINGS = {
   size: 10,
   fleet: { I5: 0, I4: 1, I3: 3, O4: 2, I2: 2, I1: 0 },
   hitAgain: false,
+  arsenal: { bomb: 1, torpedo: 1, seeker: 1, decoy: 1, mine: 2 },
 };
 
-export const LIMITS = { minSize: 8, maxSize: 12, maxPerType: 5 };
+export const LIMITS = { minSize: 8, maxSize: 12, maxPerType: 5, maxWeapon: 3 };
+
+/** Rooms saved before the arsenal existed have no arsenal: they play without one. */
+export const arsenalOf = (settings) => ({ ...NO_ARSENAL, ...(settings?.arsenal || {}) });
+
+/** The 2x2 bomb, anchored at its top-left cell and kept inside the grid. */
+export function bombCells(r, c, size) {
+  const r0 = Math.max(0, Math.min(size - 2, r));
+  const c0 = Math.max(0, Math.min(size - 2, c));
+  return [[r0, c0], [r0, c0 + 1], [r0 + 1, c0], [r0 + 1, c0 + 1]];
+}
+
+/** Cells a torpedo runs through, in order: from the left edge ('right') or from the right edge ('left'). */
+export function torpedoPath(row, dir, size) {
+  const cols = [...Array(size).keys()];
+  return (dir === 'left' ? cols.reverse() : cols).map((c) => [row, c]);
+}
+
+/** The up to four cells beside a cell (not diagonal). */
+export function sideCells(r, c, size) {
+  return [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].filter(([a, b]) => a >= 0 && b >= 0 && a < size && b < size);
+}
 
 const key = (r, c) => `${r},${c}`;
 
@@ -91,18 +123,36 @@ export function fleetCellCount(fleet) {
   return fleetList(fleet).reduce((n, id) => n + TYPE_BY_ID[id].cells.length, 0);
 }
 
-/** Validate a whole placement against settings. Returns null when valid, else an error code. */
-export function validatePlacement(ships, settings) {
-  if (!Array.isArray(ships)) return 'bad_placement';
+const isCell = (p, size) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isInteger(n) && n >= 0 && n < size);
+
+/**
+ * Validate a whole placement against settings. Returns null when valid, else an error code.
+ * `decoys`: cells in your own waters (they keep clear of ships, like a ship would).
+ * `mines`: distinct cells in the enemy's waters.
+ */
+export function validatePlacement(ships, settings, { decoys = [], mines = [] } = {}) {
+  if (!Array.isArray(ships) || !Array.isArray(decoys) || !Array.isArray(mines)) return 'bad_placement';
   const want = fleetList(settings.fleet).sort().join();
   const got = ships.map((s) => s.typeId).sort().join();
   if (want !== got) return 'fleet_mismatch';
+  const arsenal = arsenalOf(settings);
+  if (decoys.length !== arsenal.decoy || mines.length !== arsenal.mine) return 'fleet_mismatch';
   const placed = [];
   for (const s of ships) {
-    if (!TYPE_BY_ID[s.typeId]) return 'bad_placement';
+    if (!TYPE_BY_ID[s.typeId] || s.typeId === DECOY) return 'bad_placement';
     const cells = shipCells(s.typeId, s.orientation | 0, s.row | 0, s.col | 0);
     if (!canPlace(cells, placed, settings.size)) return 'ships_touch';
     placed.push({ typeId: s.typeId, cells });
+  }
+  for (const d of decoys) {
+    if (!isCell(d, settings.size)) return 'bad_placement';
+    if (!canPlace([d], placed, settings.size)) return 'ships_touch';
+    placed.push({ typeId: DECOY, cells: [d] });
+  }
+  const seen = new Set();
+  for (const m of mines) {
+    if (!isCell(m, settings.size) || seen.has(key(...m))) return 'bad_placement';
+    seen.add(key(...m));
   }
   return null;
 }
@@ -121,16 +171,25 @@ export function sanitizeSettings(input) {
     total += n;
   }
   if (total < 1) return null;
-  const s = { size, fleet, hitAgain: !!input.hitAgain };
+  const arsenal = {};
+  for (const w of WEAPONS) {
+    const n = Number(input.arsenal?.[w] ?? 0);
+    if (!Number.isInteger(n) || n < 0 || n > LIMITS.maxWeapon) return null;
+    arsenal[w] = n;
+  }
+  const s = { size, fleet, hitAgain: !!input.hitAgain, arsenal };
   // Each ship with its no-touch halo needs room; a quick ceiling so impossible fleets are rejected.
-  if (fleetCellCount(fleet) > Math.floor(size * size * 0.3)) return null;
+  if (fleetCellCount(fleet) + arsenal.decoy > Math.floor(size * size * 0.3)) return null;
   if (!randomPlacement(s, 400)) return null;
   return s;
 }
 
-/** Try to place the whole fleet randomly. Returns ship list or null. */
-export function randomPlacement(settings, attempts = 200) {
-  const list = fleetList(settings.fleet);
+/**
+ * Try to place the whole fleet randomly, decoys included (they need room too). Returns the ship list or null;
+ * with `withDecoys` it returns { ships, decoys }.
+ */
+export function randomPlacement(settings, attempts = 200, { withDecoys = false } = {}) {
+  const list = [...fleetList(settings.fleet), ...Array(arsenalOf(settings).decoy).fill(DECOY)];
   for (let a = 0; a < attempts; a++) {
     const ships = [];
     let ok = true;
@@ -149,7 +208,24 @@ export function randomPlacement(settings, attempts = 200) {
       }
       if (!placed) { ok = false; break; }
     }
-    if (ok) return ships.map(({ typeId, orientation, row, col }) => ({ typeId, orientation, row, col }));
+    if (ok) {
+      const real = ships.filter((x) => x.typeId !== DECOY).map(({ typeId, orientation, row, col }) => ({ typeId, orientation, row, col }));
+      if (!withDecoys) return real;
+      return { ships: real, decoys: ships.filter((x) => x.typeId === DECOY).map((x) => [x.row, x.col]) };
+    }
   }
   return null;
+}
+
+/** `n` distinct random cells (for mines). */
+export function randomCells(n, size) {
+  const taken = new Set();
+  const out = [];
+  while (out.length < n && taken.size < size * size) {
+    const r = Math.floor(Math.random() * size), c = Math.floor(Math.random() * size);
+    if (taken.has(key(r, c))) continue;
+    taken.add(key(r, c));
+    out.push([r, c]);
+  }
+  return out;
 }
