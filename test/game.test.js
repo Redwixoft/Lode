@@ -75,8 +75,9 @@ test('saved game restores exactly', () => {
   assert.equal(g.phase === 'battle' || g.phase === 'over', true);
   g.shoot(g.turn, 3, 3); g.toggleMark(g.turn, 4, 4);
   const back = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
-  assert.deepEqual(back.viewFor(0), g.viewFor(0));
-  assert.deepEqual(back.viewFor(1), g.viewFor(1));
+  const view = (x, seat) => { const v = x.viewFor(seat); delete v.now; return v; }; // now: the server's clock
+  assert.deepEqual(view(back, 0), view(g, 0));
+  assert.deepEqual(view(back, 1), view(g, 1));
   assert.equal(back.name, 'Devín');
 });
 

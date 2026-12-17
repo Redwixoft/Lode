@@ -1,5 +1,6 @@
 import { STRINGS } from './i18n.js';
-import { apolloDeckSVG, shipSVG, fitShape } from './scene.js';
+import { shipSVG, fitShape } from './scene.js';
+import { PLACES, placeById, validPlace } from './shared/places.js';
 import {
   shotEffect, unlockAudio, burst, banner, shake, torpedoRun, sweep, playSound,
 } from './fx.js';
@@ -48,6 +49,7 @@ const ui = {
   aim: null, // [r, c] under the pointer on the enemy board while a weapon is chosen
   profile: null, // the logbook being shown
   account: { busy: false, error: null, done: null }, // the password and delete-account forms in your logbook
+  newPlace: validPlace(localStorage.getItem('lode-place')), // battlefield picked for the next new game
 };
 let clockOffset = 0; // server time minus this device's time, for the turn countdown
 const touchFirst = matchMedia('(pointer: coarse)').matches;
@@ -542,29 +544,93 @@ function gridHTML(id, size, cellFn, { interactive = false, label = '', sprites =
   return `${h}</div>`;
 }
 
-/** The Danube between Old Town and Petržalka, Apollo bridge in the middle. */
-const DECK = apolloDeckSVG();
-// Distances along the river from Apollo bridge, in metres (from the OpenStreetMap build).
-const LANDMARKS = {
-  north: [{ x: -814, name: 'Starý most', bridge: true }, { x: -418, name: 'Eurovea' }, { x: 572, name: 'Zimný prístav' }],
-  south: [{ x: -814, name: 'Starý most', bridge: true }, { x: -408, name: 'Sad Janka Kráľa' }, { x: 432, name: 'Petržalka' }],
-};
-const labels = (side) => LANDMARKS[side].map((l) => `<span class="place-label at${l.bridge ? ' bridge-name' : ''}" style="--x:${l.x}">${esc(l.name)}</span>`).join('');
+// ---- the battlefield: a top-down OpenStreetMap map of the place, laid under the two boards
+let MAPS = null; // map/maps.json: per place its view box (metres), span (centre to a board's outer edge), bridges and labels
+fetch('map/maps.json').then((r) => r.json()).then((m) => { MAPS = m; render(); }).catch(() => {});
 
-/** The Danube between the Old Town and Petržalka, Apollo bridge in the middle. */
+/** The place being shown: the room's, or in the harbour the one picked for a new game. */
+const scenePlace = () => (route && state?.place) || ui.newPlace;
+
+function mapLayerHTML(place) {
+  const m = MAPS?.[place];
+  const label = (l, cls = '') => `<span class="place-label${cls}" style="--x:${l.x};--y:${l.y ?? 0}">${esc(l.name)}</span>`;
+  return `<div class="map-layer" aria-hidden="true">
+      <img class="place-map" src="map/${place}.svg" alt="" decoding="async">
+      ${m ? m.labels.map((l) => label(l)).join('') + m.bridges.map((b) => label(b, ' bridge-name')).join('') : ''}
+    </div>`;
+}
+
 function sceneHTML({ own, enemy, middle = '', extra = '' }) {
-  return `<div class="scene" style="--n:${state?.settings.size || 10}">
-    <div class="bank north"><img class="bank-map" src="map/north.svg" alt="">${labels('north')}</div>
+  const place = placeById(scenePlace());
+  const bridge = place.bridge ? `<div class="bridge-band" aria-hidden="true"><span>${esc(place.bridge)}</span></div>` : '<div class="bridge-band open" aria-hidden="true"></div>';
+  return `<div class="scene" data-place="${place.id}" style="--n:${state?.settings.size || 10}">
+    ${mapLayerHTML(place.id)}
+    <p class="place-title"><b>${esc(place.name[lang])}</b> ${esc(place.water[lang])}</p>
     <div class="river">
       ${own ? `<div class="stretch own">${own}</div>` : ''}
-      ${own || enemy ? '<div class="bridge-band" aria-hidden="true"><span>Most Apollo</span></div>' : ''}
+      ${own || enemy ? bridge : ''}
       ${enemy ? `<div class="stretch enemy ${middle}">${enemy}</div>` : ''}${extra}
     </div>
-    <div class="bridge-deck" aria-hidden="true">${DECK}</div>
-    <span class="bridge-label" aria-hidden="true">Most Apollo</span>
-    <div class="bank south"><img class="bank-map" src="map/south.svg" alt="">${labels('south')}<span class="osm-credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></span></div>
+    <span class="osm-credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></span>
   </div>`;
 }
+
+/**
+ * Scale and centre the map so the boards lie on the water. The gap between the boards is the centre of the map;
+ * on a map that knows where its water runs (`band`: banks for each x), it zooms in until the water covers the boards.
+ */
+function layoutMap() {
+  const scene = document.querySelector('.scene');
+  const layer = scene?.querySelector('.map-layer');
+  const m = MAPS?.[scene?.dataset.place];
+  if (!layer || !m) return;
+  const sr = scene.getBoundingClientRect();
+  const grids = [...scene.querySelectorAll('.stretch .grid')].map((g) => g.getBoundingClientRect());
+  let cx = sr.width / 2, cy = sr.height / 2, k = sr.width / (2.4 * m.span);
+  let box = null; // the boards, relative to (cx, cy), in pixels
+  const [l, r] = grids.length === 2 && grids[0].left > grids[1].left ? [grids[1], grids[0]] : grids;
+  if (grids.length === 2 && l.right <= r.left) { // side by side
+    cx = (l.right + r.left) / 2 - sr.left;
+    cy = (Math.min(l.top, r.top) + Math.max(l.bottom, r.bottom)) / 2 - sr.top;
+    box = { left: l.left - sr.left - cx, right: r.right - sr.left - cx, h: Math.max(l.bottom, r.bottom) - Math.min(l.top, r.top) };
+  } else if (grids.length) { // one board, or boards stacked on a phone: the first one
+    const g = grids[0];
+    cx = (g.left + g.right) / 2 - sr.left;
+    cy = (g.top + g.bottom) / 2 - sr.top;
+    box = { left: -g.width / 2, right: g.width / 2, h: g.height };
+  }
+  let shift = 0; // metres: the middle of the water under the boards
+  if (m.band && box) {
+    // The least zoom at which the water under the boards is a little taller than they are and runs their whole width.
+    const fit = (kk) => {
+      if (box.left / kk < m.band[0][0] || box.right / kk > m.band.at(-1)[0]) return null;
+      const under = m.band.filter(([x]) => x >= box.left / kk && x <= box.right / kk);
+      const top = Math.max(...under.map((b) => b[1])), bottom = Math.min(...under.map((b) => b[2]));
+      return (bottom - top) * kk >= box.h * 1.1 ? (top + bottom) / 2 : null;
+    };
+    let lo = 0.01, hi = 200;
+    for (let i = 0; i < 40; i++) { const mid = Math.sqrt(lo * hi); if (fit(mid) === null) lo = mid; else hi = mid; }
+    k = hi;
+    shift = fit(hi) ?? 0;
+  } else if (box) k = (box.right - box.left) / (2.2 * m.span);
+  const [x0, y0, w, h] = m.view;
+  // never leave a bare edge: the map always covers the whole scene
+  k = Math.max(k, Math.max(cx, sr.width - cx) / -x0, Math.max(cy, sr.height - cy) / -y0);
+  const oy = cy - shift * k;
+  layer.style.cssText = `--k:${k};--cy:${oy}px;transform:translate(${cx}px,${oy}px)`;
+  const img = layer.firstElementChild;
+  Object.assign(img.style, { left: `${x0 * k}px`, top: `${y0 * k}px`, width: `${w * k}px`, height: `${h * k}px` });
+  // a name under a board says nothing, and one off the edge cannot be read: leave them out
+  const covers = [...scene.querySelectorAll('.stretch, .river > section, .river > .notice, .river > .share-card, .place-title')].map((e) => e.getBoundingClientRect());
+  for (const lab of layer.querySelectorAll('.place-label')) {
+    lab.style.visibility = '';
+    const b = lab.getBoundingClientRect();
+    const hidden = covers.some((c) => b.right > c.left && b.left < c.right && b.bottom > c.top && b.top < c.bottom)
+      || b.left < sr.left || b.right > sr.right || b.top < sr.top || b.bottom > sr.bottom;
+    if (hidden) lab.style.visibility = 'hidden';
+  }
+}
+window.addEventListener('resize', () => layoutMap());
 
 /** Small top-down drawing of a ship (roster, tray, settings); hit cells get a fire dot. */
 function hullHTML(typeId, { orientation = 0, hitKeys = null, sunk = false } = {}) {
@@ -757,6 +823,11 @@ function renderStage() {
     .filter((i) => i.type !== 'radio' && i.type !== 'checkbox')
     .map((i) => [i.id, i.value, i.selectionStart, i.selectionEnd]);
 
+  // the map is large: keep the drawn one when the page redraws over the same place
+  const oldMap = stage.querySelector('.map-layer');
+  const oldPlace = oldMap?.closest('.scene')?.dataset.place;
+  const oldLabels = oldMap?.querySelectorAll('.place-label').length;
+
   if (!auth) stage.innerHTML = loginHTML();
   else if (!route && playerRoute) stage.innerHTML = profileHTML();
   else if (!route) stage.innerHTML = lobbyHTML();
@@ -780,6 +851,9 @@ function renderStage() {
   } else if (focusId) document.getElementById(focusId)?.focus();
   if (state?.phase === 'placement' && state.you >= 0) updatePreview();
   if (state?.phase === 'battle' && state.you >= 0) updateAim();
+  const newMap = stage.querySelector('.map-layer');
+  if (oldMap && newMap && newMap.closest('.scene').dataset.place === oldPlace && newMap.querySelectorAll('.place-label').length === oldLabels) newMap.replaceWith(oldMap);
+  layoutMap();
 }
 
 // ---- waiting
@@ -1007,6 +1081,7 @@ function lobbyHTML() {
         <div><h1 id="harbour-title">${esc(t('harbour'))}</h1><p>${esc(t('harbourLead'))}</p></div>
         <form id="create-form" class="create">
           <label class="field"><span>${esc(t('roomName'))}</span><input id="new-room" name="name" maxlength="30" placeholder="${esc(t('roomNamePh'))}" autocomplete="off"></label>
+          <label class="field"><span>${esc(t('battlefield'))}</span><select id="new-place" name="place">${PLACES.map((p) => `<option value="${p.id}"${p.id === ui.newPlace ? ' selected' : ''}>${esc(p.name[lang])} (${esc(p.water[lang])})</option>`).join('')}</select></label>
           <button class="btn primary" type="submit" value="people">${esc(t('newGame'))}</button>
           <button class="btn" type="submit" value="computer">${esc(t('vsComputer'))}</button>
         </form>
@@ -1048,7 +1123,7 @@ function berthHTML(r) {
     : `${free ? `<button class="btn primary" data-open="${esc(r.id)}" data-sit="1">${esc(t('joinGame'))}</button>` : ''}<button class="btn" data-open="${esc(r.id)}" data-sit="0">${esc(t('watchGame'))}</button>`;
   const others = r.players.some((p) => p && p.userId !== me);
   const canDelete = r.ownerId === me && (!others || r.phase === 'over');
-  const meta = [`${r.size} × ${r.size}`, r.round > 1 ? t('roundN')(r.round) : '', r.watchers ? t('watchersN')(r.watchers) : ''].filter(Boolean).join(' · ');
+  const meta = [placeById(r.place).water[lang], `${r.size} × ${r.size}`, r.round > 1 ? t('roundN')(r.round) : '', r.watchers ? t('watchersN')(r.watchers) : ''].filter(Boolean).join(' · ');
   return `<li class="berth" data-tone="${tone}">
       <div class="berth-name"><b>${esc(r.name)}</b><span>${esc(meta)}</span></div>
       <div class="berth-crew">${crew(r.players[0])}<i>${esc(t('versus'))}</i>${crew(r.players[1])}</div>
@@ -1548,12 +1623,20 @@ document.addEventListener('submit', (e) => {
   }
   if (e.target.id === 'create-form') {
     e.preventDefault();
-    send({ type: 'create', name: new FormData(e.target).get('name'), bot: e.submitter?.value === 'computer' });
+    send({ type: 'create', name: new FormData(e.target).get('name'), place: ui.newPlace, bot: e.submitter?.value === 'computer' });
     e.target.reset();
+    e.target.elements.place.value = ui.newPlace;
   }
 });
 
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'new-place') {
+    ui.newPlace = e.target.value;
+    localStorage.setItem('lode-place', ui.newPlace);
+    render();
+    document.getElementById('new-place')?.focus();
+    return;
+  }
   if (e.target.id === 'turn-timer' && ui.draftSettings) {
     ui.draftSettings.turnTime = Number(e.target.value);
     render();

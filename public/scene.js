@@ -1,47 +1,7 @@
-// Aerial drawing of the Danube in Bratislava around Apollo bridge, plus top-down ship sprites.
-// Everything is generated SVG; nothing here is a raster asset.
+// Top-down ship sprites. Everything is generated SVG; nothing here is a raster asset.
 
 const f = (n) => Math.round(n * 10) / 10;
 
-/**
- * Most Apollo seen from above, stretched over the river band (viewBox x = metres across the 32 m deck,
- * y = 0..1000 along the span). Two carriageways, a footway each side, and the inclined steel arch
- * whose two ribs lean towards each other over the deck, with hangers down to the deck edges.
- */
-export function apolloDeckSVG() {
-  const rib = (side) => {
-    // rib springs at the deck edge on each bank and leans in towards the axis at the crown
-    const e = side < 0 ? 4.5 : 27.5;
-    const c = side < 0 ? 13.2 : 18.8;
-    return `M${e} 0 C${e} 260 ${c} 330 ${c} 500 S${e} 740 ${e} 1000`;
-  };
-  const ribX = (side, y) => {
-    const e = side < 0 ? 4.5 : 27.5, c = side < 0 ? 13.2 : 18.8;
-    const t = Math.sin((Math.PI * y) / 1000);
-    return e + (c - e) * Math.pow(t, 1.6);
-  };
-  let hangers = '';
-  for (let y = 40; y < 1000; y += 40) {
-    for (const side of [-1, 1]) {
-      const edge = side < 0 ? 4 : 28;
-      hangers += `<line x1="${edge}" y1="${y}" x2="${f(ribX(side, y))}" y2="${y}"/>`;
-    }
-  }
-  return `<svg viewBox="0 0 32 1000" preserveAspectRatio="none" overflow="visible" aria-hidden="true">
-    <rect x="-3" y="14" width="38" height="16" fill="#a39c90"/><rect x="-3" y="970" width="38" height="16" fill="#a39c90"/>
-    <rect width="32" height="1000" fill="#d9d4ca"/>
-    <rect x="4" width="11.4" height="1000" fill="#f6e3a8"/><rect x="16.6" width="11.4" height="1000" fill="#f6e3a8"/>
-    <rect x="15.4" width="1.2" height="1000" fill="#b9b0a0"/>
-    <g stroke="#7b8590" stroke-width="1.2" vector-effect="non-scaling-stroke">${hangers}</g>
-    <g fill="none" vector-effect="non-scaling-stroke">
-      <path d="${rib(-1)}" stroke="#46525e" stroke-width="5" vector-effect="non-scaling-stroke"/>
-      <path d="${rib(1)}" stroke="#46525e" stroke-width="5" vector-effect="non-scaling-stroke"/>
-      <path d="${rib(-1)}" stroke="#eef1f3" stroke-width="3" vector-effect="non-scaling-stroke"/>
-      <path d="${rib(1)}" stroke="#eef1f3" stroke-width="3" vector-effect="non-scaling-stroke"/>
-    </g>
-    <g stroke="#8d8576" stroke-width="1" vector-effect="non-scaling-stroke"><line x1="0" y1="0" x2="0" y2="1000"/><line x1="32" y1="0" x2="32" y2="1000"/></g>
-  </svg>`;
-}
 
 /**
  * Top-down sprite for a placed ship, drawn in its own bounding box.

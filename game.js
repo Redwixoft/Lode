@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS, sanitizeSettings, validatePlacement, shipCells, halo, arsenalOf,
   bombCells, torpedoPath, sideCells, FIRED_WEAPONS,
 } from './public/shared/rules.js';
+import { DEFAULT_PLACE, validPlace } from './public/shared/places.js';
 
 const key = (r, c) => `${r},${c}`;
 const unkey = (k) => k.split(',').map(Number);
@@ -25,10 +26,11 @@ function freshSeat(user) {
 }
 
 export class Game {
-  constructor(id, { name = id, ownerId = null } = {}) {
+  constructor(id, { name = id, ownerId = null, place = DEFAULT_PLACE } = {}) {
     this.id = id;
     this.name = name;
     this.ownerId = ownerId;
+    this.battlefield = validPlace(place);
     this.createdAt = Date.now();
     this.updatedAt = this.createdAt;
     this.seats = [null, null];
@@ -416,6 +418,7 @@ export class Game {
       spectate,
       room: this.id,
       name: this.name,
+      place: this.battlefield,
       ownerId: this.ownerId,
       phase: this.phase,
       you: seat,
@@ -453,7 +456,7 @@ export class Game {
   /** One line in the harbour list. */
   summary() {
     return {
-      id: this.id, name: this.name, ownerId: this.ownerId, phase: this.phase, round: this.round,
+      id: this.id, name: this.name, place: this.battlefield, ownerId: this.ownerId, phase: this.phase, round: this.round,
       size: this.settings.size, updatedAt: this.updatedAt,
       players: this.seats.map((s) => s && { userId: s.userId, name: s.name, bot: !!s.bot, connected: s.connected }),
       turn: this.phase === 'battle' ? this.turn : null, winner: this.winner,
@@ -469,7 +472,7 @@ export class Game {
       shotsTaken: [...s.shotsTaken], marks: [...s.marks],
     };
     return {
-      v: 2, id: this.id, name: this.name, ownerId: this.ownerId, createdAt: this.createdAt, updatedAt: this.updatedAt,
+      v: 2, id: this.id, name: this.name, place: this.battlefield, ownerId: this.ownerId, createdAt: this.createdAt, updatedAt: this.updatedAt,
       seats: this.seats.map(seat), settings: this.settings, proposal: this.proposal, phase: this.phase,
       turn: this.turn, winner: this.winner, round: this.round, seq: this.seq, lastAction: this.lastAction,
       recordedRound: this.recordedRound,
@@ -477,7 +480,7 @@ export class Game {
   }
 
   static fromJSON(d) {
-    const g = new Game(d.id, { name: d.name, ownerId: d.ownerId });
+    const g = new Game(d.id, { name: d.name, ownerId: d.ownerId, place: d.place });
     Object.assign(g, {
       createdAt: d.createdAt, updatedAt: d.updatedAt, settings: d.settings, proposal: d.proposal, phase: d.phase,
       turn: d.turn, winner: d.winner, round: d.round, seq: d.seq || 0, lastAction: d.lastAction || null,

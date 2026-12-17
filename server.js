@@ -2,14 +2,16 @@
 // and runs each game over WebSockets. Accounts and rooms are saved (see store.js),
 // so a restart or a switch from computer to phone picks up where the game was.
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Game } from './game.js';
 import { createStore } from './store.js';
-import { emptyProfile, applyResult, publicProfile } from './stats.js';
+import { emptyProfile, applyResult, publicProfile, catchUpAchievements } from './stats.js';
 import { COMPUTER, chooseMove, botPlacement } from './bot.js';
+import { placeById } from './public/shared/places.js';
 import {
   cleanName, nameKey, hashPassword, verifyPassword, newId, newSession, tokenHash, Throttle, PASSWORD_MIN,
 } from './auth.js';
@@ -24,7 +26,6 @@ const TYPES = {
 const ROOM_IDLE_DAYS = 30;
 const MAX_OPEN_ROOMS_PER_USER = 10;
 // Default room names: moorings and places along the Bratislava Danube.
-const ROOM_NAMES = ['Zimný prístav', 'Karloveská zátoka', 'Devín', 'Čunovo', 'Sihoť', 'Lido', 'Pálenisko', 'Kopáč', 'Vodárenské múzeum', 'Eurovea', 'Prístavný most', 'Starý most', 'Ovsište', 'Jarovce', 'Rusovce', 'Draždiak'];
 
 // ---------------------------------------------------------------- state
 const store = createStore();
@@ -76,6 +77,7 @@ function readJSON(req, limit = 4096) {
     req.on('error', () => resolve(null));
   });
 }
+const gzipped = new Map(); // file -> { mtimeMs, body }
 const json = (res, code, obj) => res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(obj));
 
 async function login(req, res) {
@@ -197,11 +199,23 @@ const server = http.createServer(async (req, res) => {
   const file = join(PUBLIC, path);
   if (!file.startsWith(PUBLIC)) { res.writeHead(403).end(); return; }
   try {
+    const type = TYPES[extname(file)] || 'application/octet-stream';
+    const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', Vary: 'Accept-Encoding' };
+    if (/text|javascript|json|svg/.test(type) && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      // the battlefield maps are megabytes of SVG text: send them compressed, compressing each file once per change
+      const { mtimeMs } = await stat(file);
+      let hit = gzipped.get(file);
+      if (!hit || hit.mtimeMs !== mtimeMs) gzipped.set(file, hit = { mtimeMs, body: gzipSync(await readFile(file)) });
+      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip' });
+      res.end(hit.body);
+      return;
+    }
     const body = await readFile(file);
-    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.writeHead(200, headers);
     res.end(body);
   } catch {
-    res.writeHead(404).end('Not found');
+    if (!res.headersSent) res.writeHead(404);
+    res.end('Not found');
   }
 });
 
@@ -240,11 +254,13 @@ function deleteRoom(game) {
   lobbyChanged();
 }
 
-function defaultRoomName() {
+/** A free name from around the battlefield's water. */
+function defaultRoomName(place) {
+  const names = placeById(place).roomNames;
   const taken = new Set([...games.values()].map((g) => g.name));
-  const free = ROOM_NAMES.filter((n) => !taken.has(n));
+  const free = names.filter((n) => !taken.has(n));
   if (free.length) return free[Math.floor(Math.random() * free.length)];
-  const base = ROOM_NAMES[Math.floor(Math.random() * ROOM_NAMES.length)];
+  const base = names[Math.floor(Math.random() * names.length)];
   let i = 2;
   while (taken.has(`${base} ${i}`)) i += 1;
   return `${base} ${i}`;
@@ -289,16 +305,17 @@ wss.on('connection', (ws) => {
       case 'create': {
         const mine = [...games.values()].filter((g) => g.ownerId === client.user.id && g.phase !== 'over');
         if (mine.length >= MAX_OPEN_ROOMS_PER_USER) return reply({ type: 'error', code: 'too_many_rooms' });
-        const name = String(msg.name ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').slice(0, 30) || defaultRoomName();
+        const name = String(msg.name ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').slice(0, 30) || defaultRoomName(msg.place);
         let id;
         do { id = newId(5); } while (games.has(id));
-        const game = new Game(id, { name, ownerId: client.user.id });
+        const game = new Game(id, { name, ownerId: client.user.id, place: msg.place });
         game.join(client.user);
         if (msg.bot) game.join(COMPUTER); // a game against the computer starts at the settings at once
         games.set(id, game);
         saveRoom(game);
         reply({ type: 'created', room: id });
         lobbyChanged();
+        wakeBot(game);
         return;
       }
       case 'open': {
@@ -319,7 +336,9 @@ wss.on('connection', (ws) => {
       case 'profile': {
         const user = users.get(String(msg.user || client.user.id));
         if (!user) return reply({ type: 'error', code: 'no_player' });
-        reply({ type: 'profile', profile: publicProfile(profileOf(user.id), user) });
+        const p = profileOf(user.id);
+        if (catchUpAchievements(p) && p.games) store.put('profile', user.id, p);
+        reply({ type: 'profile', profile: publicProfile(p, user) });
         return;
       }
       case 'delete': {

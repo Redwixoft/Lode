@@ -8,14 +8,14 @@ const RECENT = 20;
  * `round` describes that round (see applyResult). Lifetime ones look only at the profile.
  */
 export const ACHIEVEMENTS = [
-  { id: 'first_win', check: (p) => p.wins >= 1 },
-  { id: 'wins_10', check: (p) => p.wins >= 10 },
-  { id: 'wins_50', check: (p) => p.wins >= 50 },
-  { id: 'games_25', check: (p) => p.games >= 25 },
-  { id: 'streak_3', check: (p) => p.bestStreak >= 3 },
-  { id: 'streak_5', check: (p) => p.bestStreak >= 5 },
-  { id: 'sunk_50', check: (p) => p.sunk >= 50 },
-  { id: 'rivals_5', check: (p) => Object.keys(p.opponents).filter((id) => id !== 'computer').length >= 5 },
+  { id: 'first_win', lifetime: true, check: (p) => p.wins >= 1 },
+  { id: 'wins_10', lifetime: true, check: (p) => p.wins >= 10 },
+  { id: 'wins_50', lifetime: true, check: (p) => p.wins >= 50 },
+  { id: 'games_25', lifetime: true, check: (p) => p.games >= 25 },
+  { id: 'streak_3', lifetime: true, check: (p) => p.bestStreak >= 3 },
+  { id: 'streak_5', lifetime: true, check: (p) => p.bestStreak >= 5 },
+  { id: 'sunk_50', lifetime: true, check: (p) => p.sunk >= 50 },
+  { id: 'rivals_5', lifetime: true, check: (p) => Object.keys(p.opponents).filter((id) => id !== 'computer').length >= 5 },
   { id: 'flawless', check: (p, g) => g.won && g.shipsLost === 0 },
   { id: 'last_ship', check: (p, g) => g.won && g.fleet > 1 && g.fleet - g.shipsLost === 1 },
   { id: 'sharpshooter', check: (p, g) => g.won && g.tally.shots >= 10 && g.tally.hits / g.tally.shots >= 0.6 },
@@ -24,8 +24,8 @@ export const ACHIEVEMENTS = [
   { id: 'bomb_sink', check: (p, g) => g.tally.bombSunk > 0 },
   { id: 'torpedo_sink', check: (p, g) => g.tally.torpedoSunk > 0 },
   { id: 'full_arsenal', check: (p, g) => g.won && g.tally.bomb > 0 && g.tally.torpedo > 0 && g.tally.seeker > 0 },
-  { id: 'fooled_3', check: (p) => p.decoyHits >= 3 },
-  { id: 'decoy_master', check: (p) => p.decoysFooled >= 3 },
+  { id: 'fooled_3', lifetime: true, check: (p) => p.decoyHits >= 3 },
+  { id: 'decoy_master', lifetime: true, check: (p) => p.decoysFooled >= 3 },
   { id: 'beat_computer', check: (p, g) => g.won && g.vsComputer },
   { id: 'revenge', check: (p, g) => g.won && !g.vsComputer && g.lostBefore > 0 && g.winsBefore === 0 },
 ];
@@ -82,6 +82,20 @@ export function applyResult(p, result, seat) {
     p.newAchievements.push(a.id);
   }
   return p;
+}
+
+/**
+ * Award the lifetime achievements a profile already qualifies for (stats kept from before achievements existed).
+ * Returns true when something was added, so the caller can save the profile.
+ */
+export function catchUpAchievements(p) {
+  p.achievements ||= {};
+  p.decoysFooled ||= 0;
+  let added = false;
+  for (const a of ACHIEVEMENTS) {
+    if (a.lifetime && !p.achievements[a.id] && a.check(p)) { p.achievements[a.id] = Date.now(); added = true; }
+  }
+  return added;
 }
 
 /** What anyone signed in may see of a player: the numbers, their rivals and recent games. */

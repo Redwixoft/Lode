@@ -164,56 +164,57 @@ legend small { font: 500 15px var(--text); letter-spacing: 0; text-transform: no
 .proposal ul { margin: 8px 0 12px; padding-left: 18px; }
 .proposal .actions { display: flex; gap: 10px; }
 
-/* ------------------------------------------------------------------ river scene
-   Banks are OpenStreetMap strips drawn at a fixed scale: the strip height shows 150 m of land,
-   so one metre is var(--bank-h) / 150. The Apollo deck (32 m) uses the same scale. */
+/* ------------------------------------------------------------------ battlefield scene
+   A top-down OpenStreetMap map of the place lies under everything; app.js (layoutMap) scales and centres it
+   so the gap between the boards is the middle of the water. Each board sits on its own dark chart. */
 .scene {
-  --m: calc(var(--bank-h) / 150);
-  --deck-w: calc(32 * var(--m));
-  --bridge-w: calc(var(--deck-w) + 56px);
+  --gap: 96px;
   --cell: min(
-    calc((100vw - var(--rail-w) - var(--bridge-w) - 80px) / (2 * (var(--n) + 1))),
-    calc((100vh - 2 * var(--bank-h) - 130px) / (var(--n) + 1)),
+    calc((100vw - var(--rail-w) - var(--gap) - 240px) / (2 * (var(--n) + 1))),
+    calc((100vh - 230px) / (var(--n) + 1)),
     48px
   );
   display: grid;
-  grid-template-columns: 1fr var(--bridge-w) 1fr;
-  grid-template-rows: var(--bank-h) 1fr var(--bank-h);
+  grid-template-columns: 1fr var(--gap) 1fr;
+  grid-template-rows: 1fr;
   min-height: 100vh;
   position: relative;
   overflow: hidden;
-  background: var(--water);
+  background: var(--land);
 }
-.bank { grid-column: 1 / -1; position: relative; overflow: hidden; z-index: 1; }
-.bank.north { grid-row: 1; }
-.bank.south { grid-row: 3; }
-.bank-map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.map-layer { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; }
+.place-map { position: absolute; display: block; max-width: none; }
 .place-label {
-  position: absolute; z-index: 2; white-space: nowrap;
+  position: absolute; z-index: 1; white-space: nowrap;
+  left: calc(var(--x) * var(--k) * 1px); top: calc(var(--y) * var(--k) * 1px); transform: translate(-50%, -50%);
   font: 600 12px var(--display); letter-spacing: 0.14em; text-transform: uppercase;
-  color: var(--ink); background: rgba(246, 244, 238, 0.92); padding: 2px 7px; transform: translateX(-50%);
+  color: var(--ink); background: rgba(246, 244, 238, 0.9); padding: 2px 7px;
 }
-.bank.north .place-label { top: 12px; }
-.bank.south .place-label { bottom: 12px; }
-.place-label.at { left: calc(50% + var(--x) * var(--m)); }
-.place-label.bridge-name { background: var(--hull); color: #fff; }
+.place-label.bridge-name { top: calc(var(--cy) * -1 + 64px); background: var(--hull); color: #fff; }
+.place-title {
+  position: absolute; left: 16px; top: 14px; z-index: 4; margin: 0; padding: 5px 10px 6px;
+  background: rgba(246, 244, 238, 0.94); border: 2px solid var(--info);
+  font: 500 14px var(--display); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-2);
+}
+.place-title b { font-weight: 700; color: var(--ink); margin-right: 6px; }
 .osm-credit {
-  position: absolute; right: 6px; bottom: 4px; z-index: 2; font-size: 11px; color: var(--ink-2);
+  position: absolute; right: 6px; bottom: 4px; z-index: 4; font-size: 11px; color: var(--ink-2);
   background: rgba(246, 244, 238, 0.85); padding: 0 5px;
 }
 .osm-credit a { color: inherit; }
 
 .river {
-  grid-column: 1 / -1; grid-row: 2;
+  grid-column: 1 / -1; grid-row: 1;
   display: grid; grid-template-columns: subgrid; align-content: center;
-  position: relative;
-  background: var(--water);
-  padding: 16px 0 20px;
+  position: relative; z-index: 2;
+  padding: 104px 0 40px;
 }
 
-.stretch { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 16px; min-width: 0; }
-.stretch.own { grid-column: 1; }
-.stretch.enemy { grid-column: 3; }
+.stretch { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; }
+.stretch.own { grid-column: 1; justify-self: end; }
+.stretch.enemy { grid-column: 3; justify-self: start; }
+/* the board lies on the river itself; its words stay readable where they reach the bank */
+.board-head, .board-foot, .lab { text-shadow: 0 0 3px rgba(21, 33, 44, 0.9), 0 1px 2px rgba(21, 33, 44, 0.8); }
 .board-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: calc(var(--cell) * (var(--n) + 1)); color: #fff; }
 .board-head h2 { font-size: 22px; letter-spacing: 0.08em; text-transform: uppercase; }
 .tally { font: 500 14px var(--display); letter-spacing: 0.06em; text-transform: uppercase; color: #e4eefa; }
@@ -222,14 +223,6 @@ legend small { font: 500 15px var(--text); letter-spacing: 0; text-transform: no
 .board-foot .hint { font-size: 13px; color: #eaf2fb; }
 .board-foot .pending { color: #fff; }
 
-/* Apollo bridge: the deck runs bank to bank on the same scale as the map; the steel arch spans the river */
-.bridge-deck { grid-column: 2; grid-row: 2; z-index: 3; position: relative; width: var(--deck-w); justify-self: center; pointer-events: none; }
-.bridge-deck svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.bridge-label {
-  position: absolute; z-index: 5; left: 50%; top: calc(var(--bank-h) + 8px); transform: translateX(-50%);
-  font: 700 12px var(--display); letter-spacing: 0.16em; text-transform: uppercase; white-space: nowrap;
-  background: var(--board); color: var(--ink); border: 3px solid var(--info); padding: 2px 6px;
-}
 .share-card, .notice { z-index: 6; }
 .notice {
   grid-column: 1 / -1; justify-self: center; width: min(900px, calc(100% - 48px));
@@ -250,7 +243,7 @@ legend small { font: 500 15px var(--text); letter-spacing: 0; text-transform: no
   box-shadow: inset -1px -1px 0 rgba(235, 245, 240, 0.28);
 }
 .grid::before { /* top and left hairline of the water grid */
-  content: ''; position: absolute; left: var(--cell); top: var(--cell); right: 0; bottom: 0;
+  content: ''; z-index: 1; position: absolute; left: var(--cell); top: var(--cell); right: 0; bottom: 0;
   border-top: 1px solid rgba(235, 245, 240, 0.28); border-left: 1px solid rgba(235, 245, 240, 0.28); pointer-events: none;
 }
 button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255, 255, 0.16); }
@@ -341,7 +334,7 @@ button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255,
 
 /* ------------------------------------------------------------------ narrow screens */
 @media (max-width: 900px) {
-  :root { --rail-w: 0px; --bank-h: 64px; }
+  :root { --rail-w: 0px; }
   .app { grid-template-columns: 1fr; }
   .rail { position: static; height: auto; padding: 12px 14px 10px; gap: 10px; border-bottom-width: 5px; }
   .wordmark { font-size: 30px; }
@@ -353,12 +346,14 @@ button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255,
   .rail-foot { margin-top: 0; }
   .scene {
     --cell: min(calc((100vw - 32px) / (var(--n) + 1)), 40px);
-    grid-template-columns: 1fr; min-height: 0;
+    grid-template-columns: 1fr; grid-template-rows: auto 1fr; min-height: 0;
   }
   .place-label { font-size: 11px; }
   .place-label.at:not(.bridge-name) { display: none; }
-  .bridge-label, .bridge-deck, .osm-credit { display: none; }
-  .river { grid-template-columns: 1fr; padding: 12px 0 16px; }
+  .place-label.bridge-name { display: none; }
+  .place-title { position: relative; left: auto; top: auto; grid-row: 1; justify-self: start; margin: 10px 12px 0; font-size: 12px; }
+  .stretch.own, .stretch.enemy { justify-self: center; }
+  .river { grid-template-columns: 1fr; grid-row: 2; padding: 10px 0 24px; }
   .stretch.own, .stretch.enemy, .share-card, .notice { grid-column: 1; }
   /* the board that matters now comes first: enemy waters on your turn, your fleet while they aim */
   .stretch.enemy { grid-row: 3; }
@@ -405,7 +400,6 @@ button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255,
   .roster:not(.tray) li .ship-name, .roster:not(.tray) li .stamp { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .roster:not(.tray) li.is-sunk .hull { opacity: 0.6; }
   .roster .hull { --u: 9px; }
-  .bridge-label { display: none; }
   .players { grid-template-columns: 1fr 1fr; gap: 4px 16px; }
 }
 @media (hover: none) { .board-foot .hint { display: none; } }
@@ -615,10 +609,11 @@ button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255,
 
 /* aiming a weapon: the cells it would strike light up */
 .mode-weapon #enemy-grid button.cell { cursor: crosshair; }
-.mode-weapon #enemy-grid button.cell:hover:not([aria-disabled='true']) { background-color: transparent; box-shadow: inset -1px -1px 0 rgba(235, 245, 240, 0.28); }
-#enemy-grid .cell.aim { background-color: rgba(242, 194, 48, 0.34); box-shadow: inset 0 0 0 2px var(--buoy); }
-#enemy-grid .cell.aim-head { background-color: rgba(242, 194, 48, 0.62); }
-.battle:not(.my-turn) #enemy-grid .cell.aim { background-color: rgba(242, 194, 48, 0.16); box-shadow: inset 0 0 0 2px rgba(242, 194, 48, 0.5); }
+.mode-weapon #enemy-grid button.cell:hover:not([aria-disabled='true']):not(.aim) { background-color: transparent; box-shadow: inset -1px -1px 0 rgba(235, 245, 240, 0.28); }
+/* as strong as the hover rules above, so the cell under the pointer lights up like the rest */
+#enemy-grid .cell.aim, .battle.mode-weapon #enemy-grid button.cell.aim:not([aria-disabled='true']) { background-color: rgba(242, 194, 48, 0.34); box-shadow: inset 0 0 0 2px var(--buoy); }
+#enemy-grid .cell.aim-head, .battle.mode-weapon #enemy-grid button.cell.aim-head:not([aria-disabled='true']) { background-color: rgba(242, 194, 48, 0.62); }
+.battle:not(.my-turn) #enemy-grid .cell.aim, .battle.mode-weapon:not(.my-turn) #enemy-grid button.cell.aim:not([aria-disabled='true']) { background-color: rgba(242, 194, 48, 0.16); box-shadow: inset 0 0 0 2px rgba(242, 194, 48, 0.5); }
 
 /* weapon buttons under the enemy board */
 .arsenal-bar .weapon { display: inline-flex; align-items: center; gap: 6px; }
@@ -783,3 +778,16 @@ button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255,
 .form-ok { color: #7bd3a3; font-weight: 600; font-size: 15px; }
 .btn.danger { background: var(--stop); border-color: var(--stop); color: #fff; }
 .btn.danger:hover:not(:disabled) { background: #cf5440; }
+@media (max-width: 900px) {
+  .bridge-band.open { background: none; height: 4px; margin: 6px 0; }
+  .bridge-band.open::before, .bridge-band.open::after { display: none; }
+}
+/* battlefield picker in the harbour */
+.create .field select { width: 260px; font: 17px var(--text); padding: 10px 12px; border: 1.5px solid var(--ink); background: #fff; color: var(--ink); border-radius: 0; }
+.create { flex-wrap: wrap; }
+/* board titles and counts on a dark plate, so they read over water and bank alike */
+.board-head h2, .board-head .tally, .board-foot .hint {
+  background: var(--hull); color: #fff; padding: 3px 10px 4px; text-shadow: none;
+}
+.board-head { align-items: center; }
+.board-head .tally { color: #e4eefa; }
