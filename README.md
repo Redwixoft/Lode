@@ -59,7 +59,7 @@ node tools/maps/build-places.mjs osm public
 2. **Settings**: fleet (ships per type), grid size (8–12), turn rule, time per turn (no limit by default; 30 s to 5 min, and a player who runs out of time loses the turn; the clock waits while nobody has the game open). A change is a proposal; the other player accepts or declines. Both press "Agree and play".
 3. **Placement**: pick a ship, click the grid; `R` or right-click rotates; click a placed ship to pick it up. Ships may not touch, not even diagonally.
 4. **Battle**: a big "Your turn" sign over enemy waters says whose turn it is. Click enemy waters to shoot. Right-click, a long press on a touch screen, the Mark water mode or `M` marks a cell as water. Water around a sunk ship is marked automatically.
-5. **Over**: both press Rematch to return to settings; the starting player alternates. Each finished round goes into both players' logbooks.
+5. **Over**: a result card over the boards says who won and who lost and compares both players (shots, hits, accuracy, ships sunk and lost, longest run of hits, weapons used, shots into decoys); "Look at the boards" puts it aside, and a strip above the enemy board keeps the result and brings the card back. Both press Rematch to return to settings; the starting player alternates. Each finished round goes into both players' logbooks.
 
 ## Playing the computer
 
@@ -79,7 +79,7 @@ With "A hit shoots again", a bomb or torpedo that hits keeps the turn.
 
 ## Logbook (profiles)
 
-Click your name in the harbour, or any player's name, to open their logbook: games, wins, win rate, accuracy, ships sunk and lost, streaks, fastest win, weapons used, rivals with head-to-head scores, and the last 20 games. The logbook also lists all 20 achievements, earned (with the date) and not yet earned, and in your own logbook you can change your password (your other devices are signed out) or delete the account (it leaves every game and frees the name). Stats are saved with the accounts (`profile` rows in the same storage). Rounds finished before this update are not counted.
+Click your name in the harbour, or any player's name, to open their logbook: games, wins, win rate, accuracy, ships sunk and lost, streaks, fastest win, weapons used, rivals with head-to-head scores, and the last 20 games. The logbook also lists all 26 achievements, earned (with the date) and not yet earned, folded under their heading until opened; six of them are for winning on each battlefield and on all five (wins from before battlefields existed count as Bratislava), and in your own logbook you can change your password (your other devices are signed out) or delete the account (it leaves every game and frees the name). Stats are saved with the accounts (`profile` rows in the same storage). Rounds finished before this update are not counted.
 
 ## Adding ship shapes
 

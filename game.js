@@ -377,7 +377,7 @@ export class Game {
     if (!this.seats.every(Boolean)) return null;
     this.recordedRound = this.round;
     return {
-      room: this.id, name: this.name, round: this.round, at: Date.now(), size: this.settings.size, winner: this.winner,
+      room: this.id, name: this.name, place: this.battlefield, round: this.round, at: Date.now(), size: this.settings.size, winner: this.winner,
       seats: this.seats.map((s) => ({
         userId: s.userId, name: s.name, bot: !!s.bot, tally: { ...s.tally },
         shipsLost: s.ships.filter((x) => x.hits.size === x.cells.length).length, fleet: s.ships.length,
@@ -426,6 +426,10 @@ export class Game {
       settings: { ...this.settings, arsenal: this.arsenal },
       proposal: this.proposal,
       turn: this.turn,
+      // once the round is over, both players' numbers are public: the result card compares them
+      results: over ? this.seats.map((s) => s && {
+        ...s.tally, fleet: s.ships?.length || 0, shipsLost: (s.ships || []).filter((x) => x.hits.size === x.cells.length).length,
+      }) : null,
       winner: this.winner,
       round: this.round,
       lastAction: this.lastAction,

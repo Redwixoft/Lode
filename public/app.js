@@ -49,6 +49,8 @@ const ui = {
   aim: null, // [r, c] under the pointer on the enemy board while a weapon is chosen
   profile: null, // the logbook being shown
   account: { busy: false, error: null, done: null }, // the password and delete-account forms in your logbook
+  resultHidden: null, // "room:round" whose result card was put aside to look at the boards
+  achOpen: false, // the achievements list in a logbook, folded away until opened
   newPlace: validPlace(localStorage.getItem('lode-place')), // battlefield picked for the next new game
 };
 let clockOffset = 0; // server time minus this device's time, for the turn countdown
@@ -929,7 +931,7 @@ function watchBoardHTML(i) {
 }
 
 function watchHTML() {
-  return `<div class="battle watch ${state.phase === 'over' ? 'is-over' : ''}">${sceneHTML({ own: watchBoardHTML(0), enemy: watchBoardHTML(1) })}</div>`;
+  return `<div class="battle watch ${state.phase === 'over' ? 'is-over' : ''}">${sceneHTML({ own: watchBoardHTML(0), enemy: resultStripHTML() + watchBoardHTML(1), extra: resultCardHTML() })}</div>`;
 }
 
 /** Rail for a watcher: what they can see, and each fleet's afloat / sunk ships. */
@@ -1002,7 +1004,7 @@ function profileHTML() {
   const recent = p.recent.length
     ? `<ul class="recent">${p.recent.map((g) => `<li data-tone="${g.won ? 'go' : 'stop'}">
         <span class="when">${esc(new Date(g.at).toLocaleDateString(locale(), { day: 'numeric', month: 'numeric', year: '2-digit' }))}</span>
-        <span class="opp">${nameBtn(g.opponentId, g.opponent)}<small>${esc(g.room)}</small></span>
+        <span class="opp">${nameBtn(g.opponentId, g.opponent)}<small>${esc(g.place ? `${g.room} · ${placeById(g.place).water[lang]}` : g.room)}</small></span>
         <span class="berth-status"><span class="lamp" aria-hidden="true"></span>${esc(t(g.won ? 'resultWon' : 'resultLost'))}</span>
         <span class="line">${esc(t('recentLine')(g.shots, g.hits))}</span>
       </li>`).join('')}</ul>`
@@ -1014,7 +1016,7 @@ function profileHTML() {
       </header>
       <section class="berths">${numbers}</section>
       <section class="berths"><h2>${esc(t('statArsenal'))}</h2><ul class="kit wide">${kit}</ul></section>
-      <section class="berths"><h2>${esc(t('achievements'))} <span>${earned} / ${list.length}</span></h2><ul class="badges">${badges}</ul></section>
+      <details class="berths ach-fold" id="ach-fold"${ui.achOpen ? ' open' : ''}><summary><h2>${esc(t('achievements'))} <span>${earned} / ${list.length}</span></h2></summary><ul class="badges">${badges}</ul></details>
       <div class="log-cols">
         <section class="berths"><h2>${esc(t('rivals'))} <span>${p.rivals.length}</span></h2>${rivals}</section>
         <section class="berths"><h2>${esc(t('recentGames'))} <span>${p.recent.length}</span></h2>${recent}</section>
@@ -1425,7 +1427,7 @@ function battleHTML() {
     ${ws.length ? `<div class="segmented arsenal-bar" role="radiogroup" aria-label="${esc(t('arsenal'))}">${ws.map(weaponBtn).join('')}</div>` : ''}
     ${dirBtn}
     <span class="hint${aiming ? ' aim-hint' : ''}">${esc(aiming ? t('weaponAim')[ui.battleMode] : t(touchFirst ? 'markHintTouch' : 'markHint'))}</span>`;
-  const strip = over ? '' : turnStripHTML(myTurn);
+  const strip = over ? resultStripHTML() : turnStripHTML(myTurn);
 
   const enemy = `${strip}<div class="board-head">
         <h2>${esc(t('enemyWaters'))}</h2>
@@ -1440,10 +1442,57 @@ function battleHTML() {
   const own = `<div class="board-head"><h2>${esc(t('yourFleet'))}</h2></div>${ownGrid}
       <details class="legend"><summary>${esc(t('legend'))}</summary><ul>${legend}</ul></details>`;
   const mode = ui.battleMode === 'mark' ? 'mode-mark' : aiming ? `mode-weapon mode-${ui.battleMode}` : '';
-  return `<div class="battle ${myTurn ? 'my-turn' : ''} ${over ? 'is-over' : ''} ${mode}">${sceneHTML({ own, enemy })}</div>`;
+  return `<div class="battle ${myTurn ? 'my-turn' : ''} ${over ? 'is-over' : ''} ${mode}">${sceneHTML({ own, enemy, extra: resultCardHTML() })}</div>`;
 }
 
 /** The big sign over enemy waters: whose turn it is, with the countdown when the game has a turn timer. */
+// ---- the end of a round: who won, big, and both players' numbers side by side
+const resultKey = () => `${state.room}:${state.round}`;
+const resultOpen = () => state.phase === 'over' && state.results && state.winner !== null && ui.resultHidden !== resultKey();
+
+function resultCardHTML() {
+  if (!resultOpen()) return '';
+  const r = state.results, w = state.winner, l = 1 - w, me = state.you;
+  const cols = me >= 0 ? [me, 1 - me] : [w, l];
+  const tone = me >= 0 && w !== me ? 'stop' : 'go';
+  const title = me >= 0 ? t(w === me ? 'resultWin' : 'resultLoss') : t('playerWon')(playerName(w));
+  const pct = (x) => (x.shots ? `${Math.round((x.hits / x.shots) * 100)} %` : '–');
+  const rows = [
+    [t('resultShots'), (x) => x.shots],
+    [t('resultHits'), (x) => x.hits],
+    [t('resultAccuracy'), pct],
+    [t('resultSunk'), (x) => x.sunk],
+    [t('resultShipsLost'), (x) => `${x.shipsLost} / ${x.fleet}`],
+    [t('resultRun'), (x) => x.maxHitRun || 0],
+    [t('resultWeapons'), (x) => (x.bomb || 0) + (x.torpedo || 0) + (x.seeker || 0)],
+    [t('resultDecoys'), (x) => x.decoyHits || 0],
+  ];
+  const head = cols.map((i) => `<th scope="col" class="${i === w ? 'is-winner' : ''}">${i === w ? ICON.medal : ''}<span>${esc(playerName(i))}${i === me ? ` <small>${esc(t('youShort'))}</small>` : ''}</span>${i === w ? `<em>${esc(t('resultWinner'))}</em>` : ''}</th>`).join('');
+  const body = rows.map(([label, f]) => `<tr><th scope="row">${esc(label)}</th>${cols.map((i) => `<td class="${i === w ? 'is-winner' : ''}">${esc(String(f(r[i])))}</td>`).join('')}</tr>`).join('');
+  const rematch = me >= 0
+    ? (state.players[me]?.wantsRematch ? `<span class="pending">${esc(t('rematchWait'))}</span>` : `<button class="btn primary" id="rematch">${esc(t('rematch'))}</button>`)
+    : '';
+  const left = r[w].fleet - r[w].shipsLost;
+  return `<div class="result-veil"><section class="result-card" data-tone="${tone}" aria-labelledby="result-title">
+      <header>
+        <h2 id="result-title">${esc(title)}</h2>
+        <p>${esc(t('resultLine')(playerName(w), playerName(l)))}. ${esc(t('resultFleetLeft')(left, r[w].fleet))}</p>
+      </header>
+      <table class="result-table"><caption class="sr-only">${esc(t('resultTable'))}</caption>
+        <thead><tr><td></td>${head}</tr></thead><tbody>${body}</tbody></table>
+      <div class="actions">${rematch}<button class="btn" id="result-hide">${esc(t('resultShowBoards'))}</button><button class="btn" id="result-harbour">${esc(t('resultHarbour'))}</button></div>
+    </section></div>`;
+}
+
+/** Over the enemy board once the round is over: the result, and a way back to the card. */
+function resultStripHTML() {
+  if (state.phase !== 'over' || state.winner === null) return '';
+  const me = state.you;
+  const tone = me >= 0 && state.winner !== me ? 'stop' : 'go';
+  const text = me >= 0 ? t(state.winner === me ? 'resultWin' : 'resultLoss') : t('playerWon')(playerName(state.winner));
+  return `<div class="turn-strip result-strip" data-tone="${tone}" role="status"><b>${esc(text)}</b>${state.results ? `<button class="btn" id="result-show">${esc(t('resultShow'))}</button>` : ''}</div>`;
+}
+
 function turnStripHTML(myTurn) {
   const clock = state.turnEndsAt ? `<span class="clock" data-clock role="timer" aria-label="${esc(t('timeLeft'))}">${esc(clockText())}</span>` : '';
   return `<div class="turn-strip" data-tone="${myTurn ? 'go' : 'stop'}" role="status">
@@ -1500,7 +1549,9 @@ document.addEventListener('click', (e) => {
   if (el.dataset.lang) { lang = el.dataset.lang; localStorage.setItem('lode-lang', lang); render(); return; }
   if (el.dataset.open) { go(el.dataset.open, { sit: el.dataset.sit !== '0' }); return; }
   if (el.dataset.delete) { if (confirm(t('deleteConfirm')(el.dataset.name))) send({ type: 'delete', room: el.dataset.delete }); return; }
-  if (el.id === 'to-lobby') { go(null); return; }
+  if (el.id === 'to-lobby' || el.id === 'result-harbour') { go(null); return; }
+  if (el.id === 'result-hide') { ui.resultHidden = resultKey(); render(); return; }
+  if (el.id === 'result-show') { ui.resultHidden = null; render(); return; }
   if (el.id === 'who') { if (auth) go(null, { player: auth.user.id }); return; }
   if (el.dataset.player) { go(null, { player: el.dataset.player }); return; }
   if (el.id === 'sound') { ui.sound = !ui.sound; localStorage.setItem('lode-sound', ui.sound ? 'on' : 'off'); render(); return; }
@@ -1628,6 +1679,9 @@ document.addEventListener('submit', (e) => {
     e.target.elements.place.value = ui.newPlace;
   }
 });
+
+// remember whether the achievements list is open, so a redraw does not fold it away
+document.addEventListener('toggle', (e) => { if (e.target.id === 'ach-fold') ui.achOpen = e.target.open; }, true);
 
 document.addEventListener('change', (e) => {
   if (e.target.id === 'new-place') {

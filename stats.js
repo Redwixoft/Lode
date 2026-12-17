@@ -1,7 +1,10 @@
 // Player profiles: lifetime stats, head-to-head records and recent games.
 // Pure functions; the server keeps one profile per account and saves it after every finished round.
 
+import { PLACES } from './public/shared/places.js';
+
 const RECENT = 20;
+const won = (p, place) => (p.placeWins?.[place] || 0) >= 1;
 
 /**
  * Achievements, in the order the logbook shows them. `check(p, round)` runs after each finished round;
@@ -28,7 +31,15 @@ export const ACHIEVEMENTS = [
   { id: 'decoy_master', lifetime: true, check: (p) => p.decoysFooled >= 3 },
   { id: 'beat_computer', check: (p, g) => g.won && g.vsComputer },
   { id: 'revenge', check: (p, g) => g.won && !g.vsComputer && g.lostBefore > 0 && g.winsBefore === 0 },
+  // one for each battlefield, and one for all of them
+  ...PLACES.map((pl) => ({ id: `win_${pl.id}`, lifetime: true, check: (p) => won(p, pl.id) })),
+  { id: 'win_all_places', lifetime: true, check: (p) => PLACES.every((pl) => won(p, pl.id)) },
 ];
+
+/** Profiles from before battlefields existed: every game then was in Bratislava. */
+function backfillPlaces(p) {
+  if (!p.placeWins) p.placeWins = { bratislava: p.wins || 0 };
+}
 
 export function emptyProfile(userId) {
   return {
@@ -41,11 +52,13 @@ export function emptyProfile(userId) {
     opponents: {}, // userId -> { name, wins, losses }
     recent: [], // newest first
     achievements: {}, // id -> when it was earned
+    placeWins: {}, // battlefield id -> rounds won there
   };
 }
 
 /** Add one finished round to the profile of the player in seat `seat`. Returns the profile. */
 export function applyResult(p, result, seat) {
+  backfillPlaces(p);
   Object.assign(p, { ...emptyProfile(p.userId), ...p }); // profiles saved before newer fields existed
   const me = result.seats[seat];
   const them = result.seats[1 - seat];
@@ -59,6 +72,7 @@ export function applyResult(p, result, seat) {
   p.decoysFooled += them.tally.decoyHits || 0;
   p.games += 1;
   if (won) p.wins += 1; else p.losses += 1;
+  if (won) { const at = result.place || 'bratislava'; p.placeWins[at] = (p.placeWins[at] || 0) + 1; }
   p.shots += t.shots; p.hits += t.hits; p.sunk += t.sunk; p.shipsLost += me.shipsLost;
   p.decoyHits += t.decoyHits; p.mineHits += t.mineHits;
   p.bomb += t.bomb; p.torpedo += t.torpedo; p.seeker += t.seeker;
@@ -70,7 +84,7 @@ export function applyResult(p, result, seat) {
   if (won) o.wins += 1; else o.losses += 1;
   p.opponents[them.userId] = o;
   p.recent.unshift({
-    at: result.at, room: result.name, round: result.round, size: result.size,
+    at: result.at, room: result.name, place: result.place, round: result.round, size: result.size,
     opponentId: them.userId, opponent: them.name, won,
     shots: t.shots, hits: t.hits, sunk: t.sunk, shipsLost: me.shipsLost, fleet: me.fleet,
   });
@@ -91,6 +105,7 @@ export function applyResult(p, result, seat) {
 export function catchUpAchievements(p) {
   p.achievements ||= {};
   p.decoysFooled ||= 0;
+  backfillPlaces(p);
   let added = false;
   for (const a of ACHIEVEMENTS) {
     if (a.lifetime && !p.achievements[a.id] && a.check(p)) { p.achievements[a.id] = Date.now(); added = true; }
