@@ -3,24 +3,60 @@
 
 const RECENT = 20;
 
+/**
+ * Achievements, in the order the logbook shows them. `check(p, round)` runs after each finished round;
+ * `round` describes that round (see applyResult). Lifetime ones look only at the profile.
+ */
+export const ACHIEVEMENTS = [
+  { id: 'first_win', check: (p) => p.wins >= 1 },
+  { id: 'wins_10', check: (p) => p.wins >= 10 },
+  { id: 'wins_50', check: (p) => p.wins >= 50 },
+  { id: 'games_25', check: (p) => p.games >= 25 },
+  { id: 'streak_3', check: (p) => p.bestStreak >= 3 },
+  { id: 'streak_5', check: (p) => p.bestStreak >= 5 },
+  { id: 'sunk_50', check: (p) => p.sunk >= 50 },
+  { id: 'rivals_5', check: (p) => Object.keys(p.opponents).filter((id) => id !== 'computer').length >= 5 },
+  { id: 'flawless', check: (p, g) => g.won && g.shipsLost === 0 },
+  { id: 'last_ship', check: (p, g) => g.won && g.fleet > 1 && g.fleet - g.shipsLost === 1 },
+  { id: 'sharpshooter', check: (p, g) => g.won && g.tally.shots >= 10 && g.tally.hits / g.tally.shots >= 0.6 },
+  { id: 'hit_run_5', check: (p, g) => g.tally.maxHitRun >= 5 },
+  { id: 'mine_sink', check: (p, g) => g.tally.mineSunk > 0 },
+  { id: 'bomb_sink', check: (p, g) => g.tally.bombSunk > 0 },
+  { id: 'torpedo_sink', check: (p, g) => g.tally.torpedoSunk > 0 },
+  { id: 'full_arsenal', check: (p, g) => g.won && g.tally.bomb > 0 && g.tally.torpedo > 0 && g.tally.seeker > 0 },
+  { id: 'fooled_3', check: (p) => p.decoyHits >= 3 },
+  { id: 'decoy_master', check: (p) => p.decoysFooled >= 3 },
+  { id: 'beat_computer', check: (p, g) => g.won && g.vsComputer },
+  { id: 'revenge', check: (p, g) => g.won && !g.vsComputer && g.lostBefore > 0 && g.winsBefore === 0 },
+];
+
 export function emptyProfile(userId) {
   return {
     userId,
     games: 0, wins: 0, losses: 0,
     shots: 0, hits: 0, sunk: 0, shipsLost: 0,
     decoyHits: 0, mineHits: 0, bomb: 0, torpedo: 0, seeker: 0,
+    decoysFooled: 0, // times the opponent shot one of your decoys
     streak: 0, bestStreak: 0, fastestWin: null, // fewest shots in a won round
     opponents: {}, // userId -> { name, wins, losses }
     recent: [], // newest first
+    achievements: {}, // id -> when it was earned
   };
 }
 
 /** Add one finished round to the profile of the player in seat `seat`. Returns the profile. */
 export function applyResult(p, result, seat) {
+  Object.assign(p, { ...emptyProfile(p.userId), ...p }); // profiles saved before newer fields existed
   const me = result.seats[seat];
   const them = result.seats[1 - seat];
   const won = result.winner === seat;
   const t = me.tally;
+  const before = p.opponents[them.userId] || { wins: 0, losses: 0 };
+  const round = {
+    won, tally: t, shipsLost: me.shipsLost, fleet: me.fleet,
+    vsComputer: !!them.bot, winsBefore: before.wins, lostBefore: before.losses,
+  };
+  p.decoysFooled += them.tally.decoyHits || 0;
   p.games += 1;
   if (won) p.wins += 1; else p.losses += 1;
   p.shots += t.shots; p.hits += t.hits; p.sunk += t.sunk; p.shipsLost += me.shipsLost;
@@ -39,6 +75,12 @@ export function applyResult(p, result, seat) {
     shots: t.shots, hits: t.hits, sunk: t.sunk, shipsLost: me.shipsLost, fleet: me.fleet,
   });
   p.recent.length = Math.min(p.recent.length, RECENT);
+  p.newAchievements = [];
+  for (const a of ACHIEVEMENTS) {
+    if (p.achievements[a.id] || !a.check(p, round)) continue;
+    p.achievements[a.id] = result.at;
+    p.newAchievements.push(a.id);
+  }
   return p;
 }
 
@@ -57,5 +99,6 @@ export function publicProfile(p, user) {
       .sort((a, b) => (b.wins + b.losses) - (a.wins + a.losses) || a.name.localeCompare(b.name))
       .slice(0, 12),
     recent: p.recent,
+    achievements: ACHIEVEMENTS.map((a) => ({ id: a.id, at: p.achievements?.[a.id] || null })),
   };
 }

@@ -242,3 +242,36 @@ test('a finished round is recorded once into both profiles', () => {
   const back = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
   assert.equal(back.takeResult(), null);
 });
+
+test('default arsenal, also for rooms saved before it existed', () => {
+  assert.deepEqual(new Game('n').settings.arsenal, { bomb: 1, torpedo: 1, seeker: 1, decoy: 1, mine: 2 });
+  const old = new Game('o');
+  old.join({ id: 'a', name: 'A' }); old.join({ id: 'b', name: 'B' });
+  const saved = JSON.parse(JSON.stringify(old.toJSON()));
+  delete saved.settings.arsenal;
+  assert.deepEqual(Game.fromJSON(saved).settings.arsenal, { bomb: 1, torpedo: 1, seeker: 1, decoy: 1, mine: 2 });
+  saved.phase = 'battle';
+  assert.equal(Game.fromJSON(saved).settings.arsenal, undefined, 'a game in progress keeps its rules');
+});
+
+
+test('a decoy unmasks when a side is certain water next to a sunk ship', () => {
+  const g = new Game('d');
+  g.join({ id: 'a', name: 'A' }); g.join({ id: 'b', name: 'B' });
+  g.propose(0, { size: 10, fleet: { I2: 2 }, hitAgain: true, arsenal: { decoy: 1 } });
+  g.answerProposal(1, true);
+  g.confirmSettings(0); g.confirmSettings(1);
+  g.place(0, [{ typeId: 'I2', orientation: 0, row: 7, col: 0 }, { typeId: 'I2', orientation: 0, row: 7, col: 5 }], { decoys: [[0, 9]] });
+  // B: a launch at C5-C6 and a decoy at C3, whose right side C4 borders the launch
+  g.place(1, [{ typeId: 'I2', orientation: 0, row: 2, col: 4 }, { typeId: 'I2', orientation: 0, row: 9, col: 8 }], { decoys: [[2, 2]] });
+  assert.equal(g.phase, 'battle');
+  let theirs = 0;
+  const mine = (r, c) => { if (g.turn === 1) { g.shoot(1, 5, theirs); theirs += 1; } assert.equal(g.shoot(0, r, c), null); };
+  for (const [r, c] of [[2, 2], [1, 2], [3, 2], [2, 1]]) mine(r, c);
+  assert.equal(g.seats[0].shotsTaken.get('2,2'), 'hit', 'C4 is not known yet');
+  mine(2, 4);
+  mine(2, 5); // sinks the launch: C4 becomes certain water
+  assert.equal(g.seats[0].shotsTaken.get('2,2'), 'decoy');
+  assert.deepEqual(g.lastAction.events[0].decoys, [[2, 2]]);
+  assert.equal(g.seats[0].shotsTaken.has('2,3'), false, 'C4 itself was never shot');
+});

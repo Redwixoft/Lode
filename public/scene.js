@@ -122,6 +122,15 @@ export function shipSVG(typeId, cells) {
     body += `<rect x="${S / 2 - 22}" y="${S / 2 - 16}" width="44" height="32" rx="3" fill="#f1efe8"/>`;
     return `<svg class="ship-svg" viewBox="0 0 ${S} ${S}" aria-hidden="true">${body}</svg>`;
   }
+  // shapes with their own drawing, made once in the base orientation and turned to fit
+  const drawing = SHAPED[typeId];
+  if (drawing) {
+    const fit = fitShape(BASE_CELLS[typeId], cells);
+    if (fit) {
+      const [a, b, c, d, e, g] = fit.matrix;
+      return `<svg class="ship-svg" viewBox="0 0 ${w * U} ${h * U}" aria-hidden="true"><g transform="matrix(${a} ${b} ${c} ${d} ${e * U} ${g * U})">${drawing()}</g></svg>`;
+    }
+  }
   // any other polyomino: deck plates per cell
   const set = new Set(cells.map(([r, c]) => `${r - minR},${c - minC}`));
   for (const k of set) {
@@ -129,4 +138,79 @@ export function shipSVG(typeId, cells) {
     body += `<rect x="${c * U + 8}" y="${r * U + 8}" width="${U - 16}" height="${U - 16}" rx="6" fill="#1b2732" stroke="#0b1117" stroke-width="2"/>`;
   }
   return `<svg class="ship-svg" viewBox="0 0 ${w * U} ${h * U}" aria-hidden="true">${body}</svg>`;
+}
+
+// ---------------------------------------------------------------- shaped ships
+// Base cells, as in rules.js. Kept here too so the drawing module needs nothing else.
+const BASE_CELLS = {
+  T4: [[0, 0], [0, 1], [0, 2], [1, 1]],
+  DS7: [[0, 1], [0, 3], [1, 0], [1, 1], [1, 2], [1, 3], [1, 4]],
+};
+
+const SHAPED = {
+  // seaplane seen from above: wings over the top row on two floats, fuselage and tail down the middle cell
+  T4: () => {
+    let o = '';
+    const plane = (fill, stroke) => `<path d="M150 10 Q164 12 166 40 L166 70 L284 62 Q292 64 292 74 L292 84 Q292 92 284 92 L166 98 L162 160 L196 166 Q204 168 204 176 L204 182 Q204 188 196 188 L104 188 Q96 188 96 182 L96 176 Q96 168 104 166 L138 160 L134 98 L16 92 Q8 92 8 84 L8 74 Q8 64 16 62 L134 70 L134 40 Q136 12 150 10 Z" fill="${fill}" ${stroke ? `stroke="${stroke}" stroke-width="2.5"` : ''}/>`;
+    o += `<g transform="translate(6 7)" opacity=".26">${plane('#000')}</g>`;
+    // floats under the wings
+    o += '<rect x="58" y="42" width="22" height="78" rx="10" fill="#e9e6dc" stroke="#55606a" stroke-width="2"/>';
+    o += '<rect x="220" y="42" width="22" height="78" rx="10" fill="#e9e6dc" stroke="#55606a" stroke-width="2"/>';
+    o += plane('#e2b23a', '#5a4310');
+    o += '<path d="M24 78 H276" stroke="#b5861f" stroke-width="3"/>';
+    o += '<rect x="141" y="30" width="18" height="26" rx="8" fill="#2c4a5a"/>';
+    o += '<path d="M150 98 V168" stroke="#b5861f" stroke-width="3"/>';
+    o += '<circle cx="150" cy="10" r="5" fill="#26313a"/><path d="M128 8 H172" stroke="#26313a" stroke-width="4" stroke-linecap="round"/>';
+    return o;
+  },
+  // destroyer: grey hull along the bottom row, bow to the right, two turrets whose guns point out over the top row
+  DS7: () => {
+    let o = '';
+    const L = 500, y0 = 100, pad = 12;
+    const hull = `M${pad} ${y0 + pad + 8} Q${pad} ${y0 + pad} ${pad + 10} ${y0 + pad} H${L - 70} Q${L - 8} ${y0 + 50} ${L - 70} ${y0 + 100 - pad} H${pad + 10} Q${pad} ${y0 + 100 - pad} ${pad} ${y0 + 100 - pad - 8} Z`;
+    o += `<path d="${hull}" transform="translate(6 7)" fill="#000" opacity=".28"/>`;
+    o += `<path d="${hull}" fill="#5f6b74" stroke="#262e34" stroke-width="2.5"/>`;
+    o += `<path d="M${pad + 10} ${y0 + 50} H${L - 40}" stroke="#4a555d" stroke-width="2"/>`;
+    // bridge and funnel
+    o += `<rect x="200" y="${y0 + 26}" width="70" height="48" rx="4" fill="#d9dcd8" stroke="#262e34" stroke-width="2"/>`;
+    o += `<rect x="206" y="${y0 + 30}" width="58" height="10" fill="#3d5866"/>`;
+    o += `<rect x="98" y="${y0 + 32}" width="40" height="36" rx="16" fill="#30393f"/>`;
+    o += `<rect x="104" y="${y0 + 38}" width="28" height="24" rx="11" fill="#1c2226"/>`;
+    // the two turrets: mounted on the hull's near edge, guns standing out over the cells above
+    for (const cx of [150, 350]) {
+      o += `<rect x="${cx - 9}" y="18" width="7" height="72" rx="3" fill="#3a444b" stroke="#1c2226" stroke-width="1.5"/>`;
+      o += `<rect x="${cx + 2}" y="18" width="7" height="72" rx="3" fill="#3a444b" stroke="#1c2226" stroke-width="1.5"/>`;
+      o += `<path d="M${cx - 30} ${y0 + 30} V${y0 - 6} Q${cx - 30} ${y0 - 26} ${cx - 10} ${y0 - 26} H${cx + 10} Q${cx + 30} ${y0 - 26} ${cx + 30} ${y0 - 6} V${y0 + 30} Z" fill="#6e7b84" stroke="#262e34" stroke-width="2.5"/>`;
+      o += `<circle cx="${cx}" cy="${y0 + 6}" r="7" fill="#262e34"/>`;
+    }
+    return o;
+  },
+};
+
+/**
+ * How a shape drawn in its base orientation must be turned (and maybe mirrored) to cover `cells`.
+ * Returns { matrix: [a, b, c, d, e, f], map } in cell units, or null when the cells are not that shape.
+ * `map([r, c])` takes a base cell to the matching cell of `cells` (relative to their top-left corner).
+ */
+export function fitShape(base, cells) {
+  const sig = (list) => {
+    const r0 = Math.min(...list.map((p) => p[0])), c0 = Math.min(...list.map((p) => p[1]));
+    return list.map(([r, c]) => `${r - r0},${c - c0}`).sort().join(' ');
+  };
+  const want = sig(cells);
+  const h0 = Math.max(...base.map((p) => p[0])) + 1, w0 = Math.max(...base.map((p) => p[1])) + 1;
+  for (const m of [1, -1]) {
+    let [a, b, c, d] = [m, 0, 0, 1]; // x' = a x + c y, y' = b x + d y (x = column, y = row)
+    for (let k = 0; k < 4; k++) {
+      const corners = [[0, 0], [w0, 0], [0, h0], [w0, h0]].map(([x, y]) => [a * x + c * y, b * x + d * y]);
+      const e = -Math.min(...corners.map((p) => p[0])), f = -Math.min(...corners.map((p) => p[1]));
+      const map = ([r, col]) => {
+        const x = col + 0.5, y = r + 0.5;
+        return [Math.round(b * x + d * y + f - 0.5), Math.round(a * x + c * y + e - 0.5)];
+      };
+      if (sig(base.map(map)) === want) return { matrix: [a, b, c, d, e, f], map };
+      [a, b, c, d] = [-b, a, -d, c]; // turn a quarter: (x, y) -> (-y, x)
+    }
+  }
+  return null;
 }

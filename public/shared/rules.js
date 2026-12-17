@@ -10,6 +10,10 @@ export const SHIP_TYPES = [
   { id: 'O4', cells: [[0, 0], [0, 1], [1, 0], [1, 1]], name: { sk: 'Ponton', en: 'Pontoon' }, gender: 'm' },
   { id: 'I2', cells: [[0, 0], [0, 1]], name: { sk: 'Čln', en: 'Launch' }, gender: 'm' },
   { id: 'I1', cells: [[0, 0]], name: { sk: 'Kajak', en: 'Kayak' }, gender: 'm' },
+  // a seaplane moored on its floats: wings across three cells, fuselage and tail below the middle one
+  { id: 'T4', cells: [[0, 0], [0, 1], [0, 2], [1, 1]], name: { sk: 'Hydroplán', en: 'Seaplane' }, gender: 'm' },
+  // a destroyer: a five-cell hull with two gun turrets standing out from it
+  { id: 'DS7', cells: [[0, 1], [0, 3], [1, 0], [1, 1], [1, 2], [1, 3], [1, 4]], name: { sk: 'Torpédoborec', en: 'Destroyer' }, gender: 'm' },
 ];
 
 // A decoy is a one-cell fake that answers "hit" like a ship. It is not part of the fleet list.
@@ -26,12 +30,16 @@ export const NO_ARSENAL = { bomb: 0, torpedo: 0, seeker: 0, decoy: 0, mine: 0 };
 
 export const DEFAULT_SETTINGS = {
   size: 10,
-  fleet: { I5: 0, I4: 1, I3: 3, O4: 2, I2: 2, I1: 0 },
+  fleet: { I5: 0, I4: 1, I3: 3, O4: 2, I2: 2, I1: 0, T4: 0, DS7: 0 },
   hitAgain: false,
+  turnTime: 0, // seconds per turn; 0 = unlimited
   arsenal: { bomb: 1, torpedo: 1, seeker: 1, decoy: 1, mine: 2 },
 };
 
 export const LIMITS = { minSize: 8, maxSize: 12, maxPerType: 5, maxWeapon: 3 };
+
+/** Turn timer choices in seconds; 0 means no limit. */
+export const TURN_TIMES = [0, 30, 60, 120, 300];
 
 /** Rooms saved before the arsenal existed have no arsenal: they play without one. */
 export const arsenalOf = (settings) => ({ ...NO_ARSENAL, ...(settings?.arsenal || {}) });
@@ -177,9 +185,11 @@ export function sanitizeSettings(input) {
     if (!Number.isInteger(n) || n < 0 || n > LIMITS.maxWeapon) return null;
     arsenal[w] = n;
   }
-  const s = { size, fleet, hitAgain: !!input.hitAgain, arsenal };
+  const turnTime = Number(input.turnTime ?? 0);
+  if (!TURN_TIMES.includes(turnTime)) return null;
+  const s = { size, fleet, hitAgain: !!input.hitAgain, arsenal, turnTime };
   // Each ship with its no-touch halo needs room; a quick ceiling so impossible fleets are rejected.
-  if (fleetCellCount(fleet) + arsenal.decoy > Math.floor(size * size * 0.3)) return null;
+  if (fleetCellCount(fleet) + arsenal.decoy > Math.floor(size * size * 0.4)) return null;
   if (!randomPlacement(s, 400)) return null;
   return s;
 }
@@ -189,24 +199,30 @@ export function sanitizeSettings(input) {
  * with `withDecoys` it returns { ships, decoys }.
  */
 export function randomPlacement(settings, attempts = 200, { withDecoys = false } = {}) {
-  const list = [...fleetList(settings.fleet), ...Array(arsenalOf(settings).decoy).fill(DECOY)];
+  const size = settings.size;
+  // largest first: they are the hardest to fit
+  const list = [...fleetList(settings.fleet), ...Array(arsenalOf(settings).decoy).fill(DECOY)]
+    .sort((x, y) => TYPE_BY_ID[y].cells.length - TYPE_BY_ID[x].cells.length);
   for (let a = 0; a < attempts; a++) {
     const ships = [];
+    const blocked = new Set(); // ship cells and their no-touch halo
     let ok = true;
     for (const typeId of list) {
-      const n = orientations(typeId).length;
-      let placed = false;
-      for (let tries = 0; tries < 200 && !placed; tries++) {
-        const orientation = Math.floor(Math.random() * n);
-        const row = Math.floor(Math.random() * settings.size);
-        const col = Math.floor(Math.random() * settings.size);
-        const cells = shipCells(typeId, orientation, row, col);
-        if (canPlace(cells, ships, settings.size)) {
-          ships.push({ typeId, orientation, row, col, cells });
-          placed = true;
+      // every free spot for this ship, then one of them at random
+      const spots = [];
+      orientations(typeId).forEach((shape, orientation) => {
+        const h = Math.max(...shape.map((p) => p[0])) + 1, w = Math.max(...shape.map((p) => p[1])) + 1;
+        for (let row = 0; row + h <= size; row++) {
+          for (let col = 0; col + w <= size; col++) {
+            if (shape.every(([r, c]) => !blocked.has(key(r + row, c + col)))) spots.push({ orientation, row, col });
+          }
         }
-      }
-      if (!placed) { ok = false; break; }
+      });
+      if (!spots.length) { ok = false; break; }
+      const pick = spots[Math.floor(Math.random() * spots.length)];
+      const cells = shipCells(typeId, pick.orientation, pick.row, pick.col);
+      for (const [r, c] of [...cells, ...halo(cells, size)]) blocked.add(key(r, c));
+      ships.push({ typeId, ...pick, cells });
     }
     if (ok) {
       const real = ships.filter((x) => x.typeId !== DECOY).map(({ typeId, orientation, row, col }) => ({ typeId, orientation, row, col }));

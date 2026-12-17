@@ -9,6 +9,7 @@ import { WebSocketServer } from 'ws';
 import { Game } from './game.js';
 import { createStore } from './store.js';
 import { emptyProfile, applyResult, publicProfile } from './stats.js';
+import { COMPUTER, chooseMove, botPlacement } from './bot.js';
 import {
   cleanName, nameKey, hashPassword, verifyPassword, newId, newSession, tokenHash, Throttle, PASSWORD_MIN,
 } from './auth.js';
@@ -49,7 +50,14 @@ const profileOf = (userId) => {
 function recordResult(game) {
   const result = game.takeResult();
   if (!result) return;
-  result.seats.forEach((s, seat) => store.put('profile', s.userId, applyResult(profileOf(s.userId), result, seat)));
+  result.seats.forEach((s, seat) => {
+    if (s.bot || !users.has(s.userId)) return; // the computer keeps no logbook; nor does a deleted account
+    const p = applyResult(profileOf(s.userId), result, seat);
+    const fresh = p.newAchievements;
+    delete p.newAchievements;
+    store.put('profile', s.userId, p);
+    if (fresh.length) for (const c of clients) if (c.user.id === s.userId) sendTo(c, { type: 'achievements', ids: fresh });
+  });
 }
 const userForToken = (token) => {
   const s = token && sessions.get(tokenHash(token));
@@ -102,10 +110,86 @@ async function login(req, res) {
   return json(res, 200, { token, user: { id: user.id, name: user.name }, created });
 }
 
+/** The signed-in user behind an API call (Authorization: Bearer <token>), with the session's hash. */
+function apiUser(req) {
+  const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const user = userForToken(token);
+  return user ? { user, hash: tokenHash(token) } : null;
+}
+
+/** Check the current password again before anything is changed on the account. */
+async function recheck(req, res, body, who) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '?';
+  if (throttle.blocked(`ip:${ip}`, `name:${who.user.key}`)) { json(res, 429, { error: 'throttled' }); return false; }
+  if (!(await verifyPassword(String(body.current ?? ''), who.user.pass))) {
+    throttle.fail(`ip:${ip}`, `name:${who.user.key}`);
+    json(res, 401, { error: 'wrong_password' });
+    return false;
+  }
+  return true;
+}
+
+/** Sign out every session of a user except `keepHash`, and close their open connections. */
+function dropSessions(userId, keepHash = null) {
+  for (const [hash, rec] of sessions) {
+    if (rec.userId !== userId || hash === keepHash) continue;
+    sessions.delete(hash);
+    store.remove('session', hash);
+  }
+  for (const c of [...clients]) {
+    if (c.user.id === userId && c.sessionHash !== keepHash) { sendTo(c, { type: 'auth_failed' }); c.ws.close(4001, 'auth'); }
+  }
+}
+
+async function changePassword(req, res) {
+  const who = apiUser(req);
+  if (!who) return json(res, 401, { error: 'signed_out' });
+  const body = await readJSON(req);
+  if (!body) return json(res, 400, { error: 'bad_request' });
+  const next = String(body.next ?? '');
+  if (next.length < PASSWORD_MIN || next.length > 200) return json(res, 400, { error: 'bad_password' });
+  if (!(await recheck(req, res, body, who))) return;
+  who.user.pass = await hashPassword(next);
+  store.put('user', who.user.id, who.user);
+  dropSessions(who.user.id, who.hash); // other devices sign in again with the new password
+  return json(res, 200, { ok: true });
+}
+
+async function deleteAccount(req, res) {
+  const who = apiUser(req);
+  if (!who) return json(res, 401, { error: 'signed_out' });
+  const body = await readJSON(req);
+  if (!body) return json(res, 400, { error: 'bad_request' });
+  if (!(await recheck(req, res, body, who))) return;
+  const { user } = who;
+  // leave every room: an opponent keeps the room and waits for a new player
+  for (const game of [...games.values()]) {
+    const seat = game.seatOf(user.id);
+    if (seat >= 0) {
+      game.leave(seat);
+      for (const c of inRoom(game.id)) if (c.user.id === user.id) c.seat = -1;
+    }
+    if (game.isEmpty()) { botTimers.delete(game.id); deleteRoom(game); continue; }
+    const owned = game.ownerId === user.id;
+    if (owned) game.ownerId = game.seats.find((x) => x && !x.bot)?.userId || null;
+    if (seat >= 0 || owned) { saveRoom(game); refreshPresence(game); broadcast(game); }
+  }
+  dropSessions(user.id);
+  users.delete(user.id);
+  usersByKey.delete(user.key);
+  profiles.delete(user.id);
+  store.remove('user', user.id);
+  store.remove('profile', user.id);
+  lobbyChanged();
+  return json(res, 200, { ok: true });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/health') { res.writeHead(200).end('ok'); return; }
   if (url.pathname === '/api/login' && req.method === 'POST') return login(req, res);
+  if (url.pathname === '/api/password' && req.method === 'POST') return changePassword(req, res);
+  if (url.pathname === '/api/delete-account' && req.method === 'POST') return deleteAccount(req, res);
   if (url.pathname.startsWith('/api/')) return json(res, 404, { error: 'not_found' });
 
   let path = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
@@ -134,7 +218,7 @@ function broadcast(game) {
 
 /** A seat shows as connected while any of that player's devices has the room open. */
 function refreshPresence(game) {
-  game.seats.forEach((s, i) => { if (s) game.setConnected(i, inRoom(game.id).some((c) => c.seat === i)); });
+  game.seats.forEach((s, i) => { if (s) game.setConnected(i, s.bot || inRoom(game.id).some((c) => c.seat === i)); });
 }
 
 let lobbyTimer = null;
@@ -169,7 +253,7 @@ function defaultRoomName() {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
 
 wss.on('connection', (ws) => {
-  const client = { ws, user: null, roomId: null, seat: -1, alive: true };
+  const client = { ws, user: null, sessionHash: null, roomId: null, seat: -1, alive: true };
   ws.on('pong', () => { client.alive = true; });
   const reply = (msg) => sendTo(client, msg);
 
@@ -190,6 +274,7 @@ wss.on('connection', (ws) => {
       const user = userForToken(String(msg.token || ''));
       if (!user) { reply({ type: 'auth_failed' }); ws.close(4001, 'auth'); return; }
       client.user = user;
+      client.sessionHash = tokenHash(String(msg.token));
       clients.add(client);
       reply({ type: 'hello', user: { id: user.id, name: user.name } });
       return;
@@ -209,6 +294,7 @@ wss.on('connection', (ws) => {
         do { id = newId(5); } while (games.has(id));
         const game = new Game(id, { name, ownerId: client.user.id });
         game.join(client.user);
+        if (msg.bot) game.join(COMPUTER); // a game against the computer starts at the settings at once
         games.set(id, game);
         saveRoom(game);
         reply({ type: 'created', room: id });
@@ -266,16 +352,13 @@ wss.on('connection', (ws) => {
         game.leave(seat);
         // every device of this player drops the seat too
         for (const c of inRoom(game.id)) if (c.user.id === client.user.id) c.seat = -1;
-        if (game.isEmpty()) { deleteRoom(game); return; }
+        if (game.isEmpty()) { botTimers.delete(game.id); deleteRoom(game); return; }
         break;
       }
       default: err = 'unknown';
     }
     if (err) { reply({ type: 'error', code: err }); return; }
-    recordResult(game);
-    saveRoom(game);
-    refreshPresence(game);
-    broadcast(game);
+    changed(game);
   });
 
   ws.on('close', () => {
@@ -300,6 +383,61 @@ setInterval(() => {
   for (const g of games.values()) if (now - g.updatedAt > ROOM_IDLE_DAYS * 864e5 && !inRoom(g.id).length) deleteRoom(g);
   for (const [hash, s] of sessions) if (s.expiresAt < now) { sessions.delete(hash); store.remove('session', hash); }
 }, 60 * 60 * 1000);
+
+// ---------------------------------------------------------------- turn clock and the computer
+/** After any change to a game: stats, save, tell everyone, and let the computer move if it is its turn. */
+function changed(game) {
+  recordResult(game);
+  saveRoom(game);
+  refreshPresence(game);
+  broadcast(game);
+  wakeBot(game);
+}
+
+// The turn timer: a player who runs out of time loses the turn. Nobody watching (no person connected) pauses it.
+setInterval(() => {
+  const now = Date.now();
+  for (const game of games.values()) {
+    if (!game.turnEndsAt) continue;
+    const paused = !game.seats.some((s, i) => s && !s.bot && inRoom(game.id).some((c) => c.seat === i));
+    if (game.tick(now, { paused })) changed(game);
+  }
+}, 1000);
+
+const botTimers = new Map(); // room id -> pending move
+/** Let the computer do whatever its seat needs next, after a short, human-like pause. */
+function wakeBot(game) {
+  const seat = game.botSeat;
+  if (seat < 0 || botTimers.has(game.id)) return;
+  const me = game.seats[seat];
+  const other = game.seats[1 - seat];
+  let act = null;
+  let delay = 600;
+  if (game.phase === 'settings') {
+    if (game.proposal && game.proposal.by !== seat) act = () => game.answerProposal(seat, true); // agrees to any change
+    else if (!game.proposal && !me.confirmed) act = () => game.confirmSettings(seat);
+  } else if (game.phase === 'placement' && !me.ready) {
+    act = () => { const p = botPlacement(game.settings); return game.place(seat, p.ships, { decoys: p.decoys, mines: p.mines }); };
+    delay = 900;
+  } else if (game.phase === 'battle' && game.turn === seat) {
+    act = () => {
+      const m = chooseMove(game.viewFor(seat));
+      return m.type === 'shoot' ? game.shoot(seat, m.r, m.c) : game.fire(seat, m.weapon, m.at);
+    };
+    delay = 1100 + Math.random() * 900; // time for the person to see their own shot land first
+  } else if (game.phase === 'over' && other?.wantsRematch && !me.wantsRematch) {
+    act = () => game.rematch(seat);
+  }
+  if (!act) return;
+  botTimers.set(game.id, setTimeout(() => {
+    botTimers.delete(game.id);
+    if (games.get(game.id) !== game) return;
+    const err = act();
+    if (err) { console.error('computer move refused', game.id, err); return; }
+    changed(game);
+  }, delay));
+}
+for (const game of games.values()) wakeBot(game); // games against the computer go on after a restart
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => { await store.close().catch(() => {}); process.exit(0); });

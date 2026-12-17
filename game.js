@@ -6,7 +6,11 @@ import {
 
 const key = (r, c) => `${r},${c}`;
 const unkey = (k) => k.split(',').map(Number);
-const emptyTally = () => ({ shots: 0, hits: 0, sunk: 0, decoyHits: 0, mineHits: 0, bomb: 0, torpedo: 0, seeker: 0 });
+const emptyTally = () => ({
+  shots: 0, hits: 0, sunk: 0, decoyHits: 0, mineHits: 0, bomb: 0, torpedo: 0, seeker: 0,
+  // for achievements: ships sunk by each weapon, the longest run of plain shots that hit, turns lost to the clock
+  mineSunk: 0, bombSunk: 0, torpedoSunk: 0, hitRun: 0, maxHitRun: 0, timeouts: 0,
+});
 
 function freshRound() {
   return {
@@ -17,7 +21,7 @@ function freshRound() {
 }
 
 function freshSeat(user) {
-  return { userId: user.id, name: user.name, connected: false, ...freshRound() };
+  return { userId: user.id, name: user.name, bot: !!user.bot, connected: !!user.bot, ...freshRound() };
 }
 
 export class Game {
@@ -38,6 +42,32 @@ export class Game {
     // What just happened, for effects: { seq, events: [{ by, weapon, cells: [{ r, c, result, typeId? }], ... }] }
     this.lastAction = null;
     this.recordedRound = 0; // the last round whose result went into the players' stats
+    this.turnEndsAt = null; // with a turn timer: when the player on turn runs out of time (ms since epoch)
+  }
+
+  /** The seat the computer plays, or -1. */
+  get botSeat() { return this.seats.findIndex((s) => s && s.bot); }
+
+  /** Start the clock for whoever is on turn now (only with a turn timer, only in battle). */
+  armClock(now = Date.now()) {
+    this.turnEndsAt = this.phase === 'battle' && this.settings.turnTime ? now + this.settings.turnTime * 1000 : null;
+  }
+
+  /**
+   * Called about once a second. When the player on turn runs out of time, the turn passes to the other player.
+   * `paused`: nobody (no person) is watching the game, so the clock waits and starts afresh when someone is back.
+   * Returns true when the game changed.
+   */
+  tick(now = Date.now(), { paused = false } = {}) {
+    if (this.phase !== 'battle' || !this.turnEndsAt) return false;
+    if (paused) { this.armClock(now); return false; }
+    if (now < this.turnEndsAt) return false;
+    const seat = this.turn;
+    this.seats[seat].tally.timeouts += 1;
+    this.lastAction = { seq: ++this.seq, events: [{ by: seat, weapon: 'timeout', cells: [], decoys: [] }] };
+    this.turn = 1 - seat;
+    this.armClock(now);
+    return true;
   }
 
   seatOf(userId) {
@@ -58,7 +88,8 @@ export class Game {
     if (this.seats[seat]) this.seats[seat].connected = on;
   }
 
-  isEmpty() { return this.seats.every((s) => !s); }
+  /** No person is left in the room (the computer does not count). */
+  isEmpty() { return this.seats.every((s) => !s || s.bot); }
 
   leave(seat) {
     // Free the seat entirely; the game goes back to waiting for a player.
@@ -74,6 +105,7 @@ export class Game {
     this.proposal = null;
     this.winner = null;
     this.lastAction = null;
+    this.turnEndsAt = null;
   }
 
   get arsenal() { return arsenalOf(this.settings); }
@@ -146,13 +178,15 @@ export class Game {
       if (!me.mines.length) continue;
       const cells = me.mines.map(([r, c]) => this.strike(seat, r, c, { counted: false })).filter(Boolean);
       me.tally.mineHits += cells.filter((x) => x.result !== 'miss').length;
+      me.tally.mineSunk += cells.filter((x) => x.result === 'sunk').length;
       events.push({ by: seat, weapon: 'mine', cells });
     }
+    this.armClock();
     if (!events.length) { this.lastAction = null; return; }
     for (const e of events) e.decoys = this.revealDecoys(e.by, e.cells);
     this.lastAction = { seq: ++this.seq, events };
     // A lucky minefield could, in theory, sink a whole fleet.
-    for (const seat of [0, 1]) if (this.fleetSunk(1 - seat)) { this.phase = 'over'; this.winner = seat; return; }
+    for (const seat of [0, 1]) if (this.fleetSunk(1 - seat)) { this.phase = 'over'; this.winner = seat; this.turnEndsAt = null; return; }
   }
 
   // ---- battle phase ----------------------------------------------------
@@ -186,15 +220,30 @@ export class Game {
     return { r, c, result: 'miss' };
   }
 
-  /** Unmask every decoy `seat` has hit whose four sides are all known water. Updates `cells` in place. */
+  /**
+   * Unmask every decoy `seat` has hit whose four sides are all known water: shot at, or certain water
+   * because it borders a sunk ship (your own "water" marks are guesses and do not count). Updates `cells` in place.
+   */
   revealDecoys(seat, cells = []) {
     const me = this.seats[seat];
+    const target = this.seats[1 - seat];
     const size = this.settings.size;
     const out = [];
-    for (const [r, c] of this.seats[1 - seat].decoys) {
+    let certain = null; // water around sunk ships, worked out only when needed
+    const known = (a, b) => {
+      if (me.shotsTaken.has(key(a, b))) return true;
+      if (!certain) {
+        certain = new Set();
+        for (const s of target.ships) {
+          if (s.hits.size === s.cells.length) for (const [x, y] of halo(s.cells, size)) certain.add(key(x, y));
+        }
+      }
+      return certain.has(key(a, b));
+    };
+    for (const [r, c] of target.decoys) {
       const k = key(r, c);
       if (me.shotsTaken.get(k) !== 'hit') continue;
-      if (!sideCells(r, c, size).every(([a, b]) => me.shotsTaken.has(key(a, b)))) continue;
+      if (!sideCells(r, c, size).every(([a, b]) => known(a, b))) continue;
       me.shotsTaken.set(k, 'decoy');
       out.push([r, c]);
       for (const x of cells) if (x.r === r && x.c === c) x.result = 'decoy';
@@ -216,9 +265,15 @@ export class Game {
     event.by = seat;
     event.decoys = this.revealDecoys(seat, event.cells);
     this.lastAction = { seq: ++this.seq, events: [event] };
-    if (this.fleetSunk(1 - seat)) { this.phase = 'over'; this.winner = seat; return null; }
+    const t = this.seats[seat].tally;
+    const sunk = event.cells.filter((x) => x.result === 'sunk').length;
+    if (event.weapon === 'bomb') t.bombSunk += sunk;
+    if (event.weapon === 'torpedo') t.torpedoSunk += sunk;
     const hit = event.cells.some((x) => x.result === 'hit' || x.result === 'sunk');
+    if (event.weapon === 'shot') { t.hitRun = hit ? t.hitRun + 1 : 0; t.maxHitRun = Math.max(t.maxHitRun, t.hitRun); }
+    if (this.fleetSunk(1 - seat)) { this.phase = 'over'; this.winner = seat; this.turnEndsAt = null; return null; }
     if (!hit || !this.settings.hitAgain) this.turn = 1 - seat;
+    this.armClock();
     return null;
   }
 
@@ -322,7 +377,7 @@ export class Game {
     return {
       room: this.id, name: this.name, round: this.round, at: Date.now(), size: this.settings.size, winner: this.winner,
       seats: this.seats.map((s) => ({
-        userId: s.userId, name: s.name, tally: { ...s.tally },
+        userId: s.userId, name: s.name, bot: !!s.bot, tally: { ...s.tally },
         shipsLost: s.ships.filter((x) => x.hits.size === x.cells.length).length, fleet: s.ships.length,
       })),
     };
@@ -339,7 +394,7 @@ export class Game {
     const sunkShips = (owner) => (owner?.ships || [])
       .filter((s) => s.hits.size === s.cells.length)
       .map((s) => ({ typeId: s.typeId, cells: s.cells, halo: halo(s.cells, size) }));
-    const pub = (s) => s && { name: s.name, connected: s.connected, confirmed: s.confirmed, ready: s.ready, wantsRematch: s.wantsRematch };
+    const pub = (s) => s && { name: s.name, bot: !!s.bot, connected: s.connected, confirmed: s.confirmed, ready: s.ready, wantsRematch: s.wantsRematch };
     const shotList = (s) => (s ? [...s.shotsTaken].map(([k, v]) => [...unkey(k), v]) : []);
     const left = (s) => s && Object.fromEntries(FIRED_WEAPONS.map((w) => [w, this.arsenal[w] - s.used[w]]));
 
@@ -371,6 +426,8 @@ export class Game {
       winner: this.winner,
       round: this.round,
       lastAction: this.lastAction,
+      turnEndsAt: this.turnEndsAt,
+      now: Date.now(), // lets the browser correct its clock for the countdown
       me: me && {
         ships: me.ships && me.ships.map((s) => ({ typeId: s.typeId, orientation: s.orientation, row: s.row, col: s.col, cells: s.cells, hits: [...s.hits] })),
         decoys: me.decoys,
@@ -398,7 +455,7 @@ export class Game {
     return {
       id: this.id, name: this.name, ownerId: this.ownerId, phase: this.phase, round: this.round,
       size: this.settings.size, updatedAt: this.updatedAt,
-      players: this.seats.map((s) => s && { userId: s.userId, name: s.name, connected: s.connected }),
+      players: this.seats.map((s) => s && { userId: s.userId, name: s.name, bot: !!s.bot, connected: s.connected }),
       turn: this.phase === 'battle' ? this.turn : null, winner: this.winner,
     };
   }
@@ -406,7 +463,7 @@ export class Game {
   // ---- persistence: plain JSON (Maps and Sets flattened) ------------------
   toJSON() {
     const seat = (s) => s && {
-      userId: s.userId, name: s.name, confirmed: s.confirmed, ready: s.ready, wantsRematch: s.wantsRematch,
+      userId: s.userId, name: s.name, bot: !!s.bot, confirmed: s.confirmed, ready: s.ready, wantsRematch: s.wantsRematch,
       ships: s.ships && s.ships.map((x) => ({ typeId: x.typeId, orientation: x.orientation, row: x.row, col: x.col, cells: x.cells, hits: [...x.hits] })),
       decoys: s.decoys, mines: s.mines, used: s.used, scans: s.scans, tally: s.tally,
       shotsTaken: [...s.shotsTaken], marks: [...s.marks],
@@ -427,14 +484,22 @@ export class Game {
       // rooms finished before stats existed are not counted afterwards
       recordedRound: d.recordedRound ?? (d.phase === 'over' ? d.round : d.round - 1),
     });
+    // Rooms saved before the arsenal existed get the default arsenal, unless ships are already being placed.
+    if (!g.settings.arsenal && !['placement', 'battle'].includes(g.phase)) {
+      g.settings = { ...g.settings, arsenal: structuredClone(DEFAULT_SETTINGS.arsenal) };
+    }
     g.seats = d.seats.map((s) => s && {
       ...freshRound(),
-      userId: s.userId, name: s.name, connected: false, confirmed: s.confirmed, ready: s.ready, wantsRematch: s.wantsRematch,
+      userId: s.userId, name: s.name, bot: !!s.bot, connected: !!s.bot, confirmed: s.confirmed, ready: s.ready, wantsRematch: s.wantsRematch,
       ships: s.ships && s.ships.map((x) => ({ ...x, hits: new Set(x.hits) })),
       decoys: s.decoys || [], mines: s.mines || [],
       used: { ...freshRound().used, ...(s.used || {}) }, scans: s.scans || [], tally: { ...emptyTally(), ...(s.tally || {}) },
       shotsTaken: new Map(s.shotsTaken), marks: new Set(s.marks),
     });
+    // a decoy that is already surrounded by known water shows its true face (rules may have changed since the save)
+    if (g.phase === 'battle') for (const seat of [0, 1]) g.revealDecoys(seat);
+    // after a restart the player on turn gets a fresh clock
+    g.armClock();
     return g;
   }
 }

@@ -1,11 +1,11 @@
 import { STRINGS } from './i18n.js';
-import { apolloDeckSVG, shipSVG } from './scene.js';
+import { apolloDeckSVG, shipSVG, fitShape } from './scene.js';
 import {
   shotEffect, unlockAudio, burst, banner, shake, torpedoRun, sweep, playSound,
 } from './fx.js';
 import {
   SHIP_TYPES, TYPE_BY_ID, LIMITS, fleetList, fleetCellCount, orientations, shipCells, canPlace, randomPlacement,
-  DECOY, WEAPONS, FIRED_WEAPONS, arsenalOf, bombCells, torpedoPath, randomCells,
+  DECOY, WEAPONS, FIRED_WEAPONS, arsenalOf, bombCells, torpedoPath, randomCells, TURN_TIMES,
 } from './shared/rules.js';
 
 // ---------------------------------------------------------------- setup
@@ -47,7 +47,11 @@ const ui = {
   torpedoDir: 'right', // the torpedo starts from the left edge and runs right, or the reverse
   aim: null, // [r, c] under the pointer on the enemy board while a weapon is chosen
   profile: null, // the logbook being shown
+  account: { busy: false, error: null, done: null }, // the password and delete-account forms in your logbook
 };
+let clockOffset = 0; // server time minus this device's time, for the turn countdown
+const touchFirst = matchMedia('(pointer: coarse)').matches;
+const COMPUTER_ID = 'computer';
 const WEAPON_MODES = new Set(FIRED_WEAPONS);
 
 // ---------------------------------------------------------------- network
@@ -70,6 +74,7 @@ function connect() {
       case 'room_closed': if (route === msg.room) { go(null, { replace: true }); toast(t('roomClosed'), 'info'); } break;
       case 'state': if (msg.state.room === route) onState(msg.state); break;
       case 'profile': if (msg.profile.id === playerRoute) { ui.profile = msg.profile; render(); } break;
+      case 'achievements': announceAchievements(msg.ids); break;
       case 'error': onError(msg.code); break;
       default: break;
     }
@@ -175,6 +180,7 @@ function onError(code) {
 function onState(s) {
   const prev = state;
   state = s;
+  if (s.now) clockOffset = s.now - Date.now();
   if (!prev || prev.phase !== s.phase || JSON.stringify(prev.settings) !== JSON.stringify(s.settings)) {
     ui.draftSettings = structuredClone(s.settings);
   }
@@ -212,6 +218,7 @@ function actionText(e) {
       return t('logTorpedo')(who, ROWS[e.row], res) + extra;
     }
     case 'seeker': return t('logSeeker')(who, e.col + 1, e.count);
+    case 'timeout': return t('logTimeout')(who);
     case 'mine': return `${state.you < 0 ? `${playerName(e.by)}: ` : ''}${t('logMines')}: ${t('hitsN')(hits)}${extra}`;
     default: {
       const cell = cellName(first.r, first.c);
@@ -246,6 +253,7 @@ function announceAction(s) {
 /** Explosions, splashes, the torpedo run or the lookout's sweep, a banner and a sound. */
 function playAction(la) {
   const events = la.events;
+  if (events[0].weapon === 'timeout') { if (ui.sound) playSound('ping'); return; } // the toast says it
   if (events[0].weapon === 'mine') { playMines(events); return; }
   const e = events[0];
   const tone = toneOf(e);
@@ -320,6 +328,18 @@ function playMines(events) {
   banner({ board: document.querySelector('.river'), title: t('fxMines'), sub, kind: any ? 'hit' : 'miss', tone: hurt ? 'theirs' : 'mine', ms: 2600 });
   if (ui.sound) playSound(any ? 'hit' : 'miss');
   for (const e of events) playDecoys(e, 2000);
+}
+
+/** Achievements earned in the round that just ended: shown after the game's own effects. */
+function announceAchievements(ids) {
+  const names = ids.map((id) => t('ach')[id]?.[0]).filter(Boolean);
+  if (!names.length) return;
+  setTimeout(() => {
+    banner({ board: document.querySelector('.river') || document.body, title: t('achUnlocked'), sub: names.join(' · '), kind: 'info', tone: 'mine', ms: 3200 });
+    toast(`${t('achievements')}: ${names.join(', ')}`, 'info');
+    if (ui.sound) playSound('ping');
+  }, 2600);
+  if (playerRoute === auth?.user.id) send({ type: 'profile', user: playerRoute });
 }
 
 /** A decoy unmasked: say so after the shot's own effect. */
@@ -569,6 +589,7 @@ const ICON = {
   torpedo: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h3M3 9l2 3-2 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M6 9.5h11.5a2.5 2.5 0 0 1 0 5H6z" fill="currentColor"/><path d="M20 12h2.5" stroke="currentColor" stroke-width="1.8"/></svg>',
   seeker: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="14" r="4.2" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="17" cy="14" r="4.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M5 10l2-5h3l1 5M19 10l-2-5h-3l-1 5M11 13h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   decoy: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="13" width="18" height="7" rx="2" fill="currentColor"/><path d="M11 13V3" stroke="currentColor" stroke-width="2"/><path d="M11 3.5l7 2.5-7 2.5z" fill="currentColor"/></svg>',
+  medal: '<svg class="medal" viewBox="0 0 32 32" aria-hidden="true"><path d="M10 2h5l3 8h-5zM17 2h5l-3 8h-5z" fill="currentColor" opacity=".55"/><circle cx="16" cy="20" r="9" fill="currentColor"/><path d="M16 14.2l1.8 3.7 4 .5-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.5z" fill="var(--medal-star, #fff)"/></svg>',
   mine: '<svg class="wicon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M5.3 5.3l2.8 2.8M15.9 15.9l2.8 2.8M18.7 5.3l-2.8 2.8M8.1 15.9l-2.8 2.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 };
 
@@ -652,7 +673,7 @@ function renderRail() {
         if (state.phase === 'over' && p.wantsRematch && idx !== state.you) status = t('rematchThem');
       }
       const live = p && p.connected;
-      return `<li><span class="dot ${live ? 'on' : ''}" aria-hidden="true"></span><b>${esc(p ? p.name : t('opponent'))}${isMe ? ` <small>${esc(t('youShort'))}</small>` : ''}</b><span>${esc(status)}</span></li>`;
+      return `<li><span class="dot ${live ? 'on' : ''}" aria-hidden="true"></span><b>${esc(p ? playerName(idx) : t('opponent'))}${isMe ? ` <small>${esc(t('youShort'))}</small>` : ''}</b><span>${esc(status)}</span></li>`;
     };
     pl.innerHTML = row(state.you, true) + row(1 - state.you, false);
   }
@@ -716,10 +737,13 @@ function remapHits(x) {
   const shapes = orientations(x.id);
   const placed = shapes[x.orientation % shapes.length];
   const base = shapes[0];
-  // Cells are sorted the same way in every orientation of a straight or square ship;
-  // for other shapes we fall back to filling the same count from the start.
+  const fit = fitShape(base, placed);
   const out = new Set();
-  placed.forEach(([r, c], i) => { if (x.hitKeys.has(`${r},${c}`)) out.add(`${base[i][0]},${base[i][1]}`); });
+  if (!fit) return out;
+  for (const cell of base) {
+    const [r, c] = fit.map(cell);
+    if (x.hitKeys.has(`${r},${c}`)) out.add(`${cell[0]},${cell[1]}`);
+  }
   return out;
 }
 
@@ -769,7 +793,7 @@ function waitingHTML() {
   return sceneHTML({ own, enemy: null, extra: card });
 }
 
-const playerName = (i) => state?.players[i]?.name || t('player')(i + 1);
+const playerName = (i) => (state?.players[i]?.bot ? t('computer') : state?.players[i]?.name || t('player')(i + 1));
 
 /** Cells struck by player `by` in the latest action (a torpedo's open-water wake left out). */
 function lastKeys(by) {
@@ -888,7 +912,16 @@ function profileHTML() {
   const kit = [['bomb', t('statBombs'), p.bomb], ['torpedo', t('statTorpedoes'), p.torpedo], ['seeker', t('statSeekers'), p.seeker],
     ['mine', t('statMineHits'), p.mineHits], ['decoy', t('statDecoyHits'), p.decoyHits]]
     .map(([icon, label, n]) => `<li>${ICON[icon]}<span>${esc(label)}</span><b>${n}</b></li>`).join('');
-  const nameBtn = (id, name) => `<button class="name-link" data-player="${esc(id)}" aria-label="${esc(t('openProfile')(name))}">${esc(name)}</button>`;
+  const nameBtn = (id, name) => (id === COMPUTER_ID
+    ? `<span class="name-plain">${esc(t('computer'))}</span>`
+    : `<button class="name-link" data-player="${esc(id)}" aria-label="${esc(t('openProfile')(name))}">${esc(name)}</button>`);
+  const list = p.achievements || [];
+  const earned = list.filter((a) => a.at).length;
+  const badges = list.map((a) => {
+    const [title, how] = t('ach')[a.id] || [a.id, ''];
+    const when = a.at ? t('achEarned')(new Date(a.at).toLocaleDateString(locale(), { day: 'numeric', month: 'numeric', year: 'numeric' })) : t('achLocked');
+    return `<li class="${a.at ? 'is-earned' : ''}">${ICON.medal}<span><b>${esc(title)}</b><small>${esc(how)}</small><em>${esc(when)}</em></span></li>`;
+  }).join('');
   const rivals = p.rivals.length
     ? `<ul class="rivals">${p.rivals.map((r) => `<li>${nameBtn(r.id, r.name)}<span class="score"><b class="w">${r.wins}</b> : <b class="l">${r.losses}</b></span></li>`).join('')}</ul>`
     : `<p class="harbour-empty">${esc(t('rivalsEmpty'))}</p>`;
@@ -907,12 +940,64 @@ function profileHTML() {
       </header>
       <section class="berths">${numbers}</section>
       <section class="berths"><h2>${esc(t('statArsenal'))}</h2><ul class="kit wide">${kit}</ul></section>
+      <section class="berths"><h2>${esc(t('achievements'))} <span>${earned} / ${list.length}</span></h2><ul class="badges">${badges}</ul></section>
       <div class="log-cols">
         <section class="berths"><h2>${esc(t('rivals'))} <span>${p.rivals.length}</span></h2>${rivals}</section>
         <section class="berths"><h2>${esc(t('recentGames'))} <span>${p.recent.length}</span></h2>${recent}</section>
       </div>
+      ${mine ? accountHTML() : ''}
     </section>`;
   return sceneHTML({ own: null, enemy: null, extra: board });
+}
+
+/** Your own logbook ends with the account: a new password, or deleting the account. */
+function accountHTML() {
+  const a = ui.account;
+  const pw = (id, label, auto) => `<label class="field"><span>${esc(label)}</span><input id="${id}" name="${id}" type="password" autocomplete="${auto}" minlength="6" maxlength="200" required></label>`;
+  return `<section class="berths account" aria-labelledby="account-title">
+      <h2 id="account-title">${esc(t('account'))}</h2>
+      <div class="account-cols">
+        <form id="password-form" class="account-form" novalidate>
+          <h3>${esc(t('changePassword'))}</h3>
+          <input type="text" name="username" autocomplete="username" value="${esc(auth.user.name)}" hidden>
+          ${pw('pw-current', t('currentPassword'), 'current-password')}
+          ${pw('pw-next', t('newPassword'), 'new-password')}
+          ${pw('pw-again', t('newPasswordAgain'), 'new-password')}
+          ${a.error?.form === 'password' ? `<p class="form-error" role="alert">${esc(a.error.text)}</p>` : ''}
+          ${a.done ? `<p class="form-ok" role="status">${esc(a.done)}</p>` : ''}
+          <button class="btn primary" type="submit" ${a.busy ? 'disabled' : ''}>${esc(t('changePassword'))}</button>
+        </form>
+        <form id="delete-account-form" class="account-form danger" novalidate>
+          <h3>${esc(t('deleteAccount'))}</h3>
+          <p>${esc(t('deleteAccountNote'))}</p>
+          ${pw('del-current', t('currentPassword'), 'current-password')}
+          ${a.error?.form === 'delete' ? `<p class="form-error" role="alert">${esc(a.error.text)}</p>` : ''}
+          <button class="btn danger" type="submit" ${a.busy ? 'disabled' : ''}>${esc(t('deleteAccount'))}</button>
+        </form>
+      </div>
+    </section>`;
+}
+
+/** Account changes go over plain HTTP with the sign-in token. */
+async function accountCall(form, path, body) {
+  ui.account = { busy: true, error: null, done: null };
+  render();
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.token}` },
+      body: JSON.stringify(body),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) { ui.account = { busy: false, error: { form, text: t('accountErrors')[out.error] || t('accountErrors').default }, done: null }; return false; }
+    ui.account = { busy: false, error: null, done: null };
+    return true;
+  } catch {
+    ui.account = { busy: false, error: { form, text: t('accountErrors').default }, done: null };
+    return false;
+  } finally {
+    render();
+  }
 }
 
 // ---- harbour (lobby)
@@ -922,7 +1007,8 @@ function lobbyHTML() {
         <div><h1 id="harbour-title">${esc(t('harbour'))}</h1><p>${esc(t('harbourLead'))}</p></div>
         <form id="create-form" class="create">
           <label class="field"><span>${esc(t('roomName'))}</span><input id="new-room" name="name" maxlength="30" placeholder="${esc(t('roomNamePh'))}" autocomplete="off"></label>
-          <button class="btn primary" type="submit">${esc(t('newGame'))}</button>
+          <button class="btn primary" type="submit" value="people">${esc(t('newGame'))}</button>
+          <button class="btn" type="submit" value="computer">${esc(t('vsComputer'))}</button>
         </form>
       </header>
       <div id="lobby-list">${lobbyListHTML()}</div>
@@ -951,7 +1037,9 @@ function berthHTML(r) {
   const me = auth.user.id;
   const seat = r.players.findIndex((p) => p && p.userId === me);
   const [tone, status] = berthStatus(r, seat);
-  const crew = (p) => (p
+  const crew = (p) => (p?.bot
+    ? `<span class="crew on"><span class="dot on" aria-hidden="true"></span><span class="name-plain">${esc(t('computer'))}</span></span>`
+    : p
     ? `<span class="crew${p.connected ? ' on' : ''}"><span class="dot${p.connected ? ' on' : ''}" aria-hidden="true"></span><button class="name-link" data-player="${esc(p.userId)}" aria-label="${esc(t('openProfile')(p.name))}">${esc(p.name)}</button>${p.userId === me ? ` <small>${esc(t('youShort'))}</small>` : ''}</span>`
     : `<span class="crew free">${esc(t('freeSeat'))}</span>`);
   const free = r.phase === 'waiting' && r.players.some((p) => !p);
@@ -992,10 +1080,13 @@ function diffSettings(a, b) {
   if (a.size !== b.size) out.push(`${t('gridSize')}: ${a.size}×${a.size} → ${b.size}×${b.size}`);
   for (const ty of SHIP_TYPES) if ((a.fleet[ty.id] || 0) !== (b.fleet[ty.id] || 0)) out.push(`${ty.name[lang]}: ${a.fleet[ty.id] || 0} → ${b.fleet[ty.id] || 0}`);
   if (a.hitAgain !== b.hitAgain) out.push(`${t('turnRule')}: ${b.hitAgain ? t('hitAgain') : t('strictTurns')}`);
+  if ((a.turnTime || 0) !== (b.turnTime || 0)) out.push(`${t('turnTimer')}: ${timerLabel(a.turnTime)} → ${timerLabel(b.turnTime)}`);
   const A = arsenalOf(a), B = arsenalOf(b);
   for (const w of WEAPONS) if (A[w] !== B[w]) out.push(`${t('weaponPlural')[w]}: ${A[w]} → ${B[w]}`);
   return out;
 }
+
+const timerLabel = (n) => (n ? t('timerLen')(n) : t('timerOff'));
 
 function arsenalFieldHTML(s, d, locked) {
   const S = arsenalOf(s), D = arsenalOf(d);
@@ -1075,6 +1166,13 @@ function settingsHTML() {
           <label class="radio"><input type="radio" name="turn" value="strict" ${!d.hitAgain ? 'checked' : ''}> ${esc(t('strictTurns'))}</label>
           <label class="radio"><input type="radio" name="turn" value="again" ${d.hitAgain ? 'checked' : ''}> ${esc(t('hitAgain'))}</label>
           <p class="rule-note">${esc(t('noTouch'))}</p>
+        </fieldset>
+        <fieldset class="${(d.turnTime || 0) !== (s.turnTime || 0) ? 'is-changed' : ''}" ${locked ? 'disabled' : ''}>
+          <legend>${esc(t('turnTimer'))}</legend>
+          <select id="turn-timer" class="select" aria-label="${esc(t('turnTimer'))}">
+            ${TURN_TIMES.map((n) => `<option value="${n}" ${(d.turnTime || 0) === n ? 'selected' : ''}>${esc(timerLabel(n))}</option>`).join('')}
+          </select>
+          <p class="rule-note">${esc(t('timerNote'))}</p>
         </fieldset>
       </div>
       ${arsenalFieldHTML(s, d, locked)}
@@ -1251,9 +1349,10 @@ function battleHTML() {
     </div>
     ${ws.length ? `<div class="segmented arsenal-bar" role="radiogroup" aria-label="${esc(t('arsenal'))}">${ws.map(weaponBtn).join('')}</div>` : ''}
     ${dirBtn}
-    <span class="hint${aiming ? ' aim-hint' : ''}">${esc(aiming ? t('weaponAim')[ui.battleMode] : t('markHint'))}</span>`;
+    <span class="hint${aiming ? ' aim-hint' : ''}">${esc(aiming ? t('weaponAim')[ui.battleMode] : t(touchFirst ? 'markHintTouch' : 'markHint'))}</span>`;
+  const strip = over ? '' : turnStripHTML(myTurn);
 
-  const enemy = `<div class="board-head">
+  const enemy = `${strip}<div class="board-head">
         <h2>${esc(t('enemyWaters'))}</h2>
         <span class="tally">${esc(t('shots'))} <b>${me.shots.length}</b> · ${esc(t('hits'))} <b>${hits}</b></span>
       </div>
@@ -1268,6 +1367,32 @@ function battleHTML() {
   const mode = ui.battleMode === 'mark' ? 'mode-mark' : aiming ? `mode-weapon mode-${ui.battleMode}` : '';
   return `<div class="battle ${myTurn ? 'my-turn' : ''} ${over ? 'is-over' : ''} ${mode}">${sceneHTML({ own, enemy })}</div>`;
 }
+
+/** The big sign over enemy waters: whose turn it is, with the countdown when the game has a turn timer. */
+function turnStripHTML(myTurn) {
+  const clock = state.turnEndsAt ? `<span class="clock" data-clock role="timer" aria-label="${esc(t('timeLeft'))}">${esc(clockText())}</span>` : '';
+  return `<div class="turn-strip" data-tone="${myTurn ? 'go' : 'stop'}" role="status">
+      <b>${esc(myTurn ? t('turnYou') : t('turnThem')(playerName(1 - state.you)))}</b>${clock}
+    </div>`;
+}
+
+const msLeft = () => (state?.turnEndsAt ? Math.max(0, state.turnEndsAt - (Date.now() + clockOffset)) : null);
+function clockText() {
+  const ms = msLeft();
+  if (ms === null) return '';
+  const sec = Math.ceil(ms / 1000);
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+// the countdown ticks on its own, without redrawing the boards
+setInterval(() => {
+  const els = document.querySelectorAll('[data-clock]');
+  if (!els.length) return;
+  const ms = msLeft();
+  for (const el of els) {
+    el.textContent = clockText();
+    el.classList.toggle('urgent', ms !== null && ms <= 10000);
+  }
+}, 250);
 
 /** Cells a chosen weapon would strike from the cell under the pointer. */
 function aimCells(r, c) {
@@ -1398,23 +1523,78 @@ document.addEventListener('submit', (e) => {
     if (password.length < 6) { ui.loginError = t('loginErrors').bad_password; render(); document.getElementById('login-pass')?.focus(); return; }
     signIn(name, password);
   }
+  if (e.target.id === 'password-form') {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const current = String(f.get('pw-current') || ''), next = String(f.get('pw-next') || ''), again = String(f.get('pw-again') || '');
+    if (next.length < 6) { ui.account = { busy: false, error: { form: 'password', text: t('accountErrors').bad_password }, done: null }; render(); return; }
+    if (next !== again) { ui.account = { busy: false, error: { form: 'password', text: t('passwordMismatch') }, done: null }; render(); return; }
+    accountCall('password', '/api/password', { current, next }).then((ok) => { if (ok) { ui.account.done = t('passwordChanged'); render(); } });
+    return;
+  }
+  if (e.target.id === 'delete-account-form') {
+    e.preventDefault();
+    const current = String(new FormData(e.target).get('del-current') || '');
+    if (!current) { ui.account = { busy: false, error: { form: 'delete', text: t('accountErrors').wrong_password }, done: null }; render(); return; }
+    if (!confirm(t('deleteAccountConfirm')(auth.user.name))) return;
+    accountCall('delete', '/api/delete-account', { current }).then((ok) => {
+      if (!ok) return;
+      localStorage.removeItem(AUTH_KEY);
+      go(null, { replace: true });
+      signOut();
+      toast(t('accountDeleted'), 'info');
+    });
+    return;
+  }
   if (e.target.id === 'create-form') {
     e.preventDefault();
-    send({ type: 'create', name: new FormData(e.target).get('name') });
+    send({ type: 'create', name: new FormData(e.target).get('name'), bot: e.submitter?.value === 'computer' });
     e.target.reset();
   }
 });
 
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'turn-timer' && ui.draftSettings) {
+    ui.draftSettings.turnTime = Number(e.target.value);
+    render();
+    return;
+  }
   if (e.target.name === 'turn' && ui.draftSettings) {
     ui.draftSettings.hitAgain = e.target.value === 'again';
     render();
   }
 });
 
+// Touch screens have no right click: pressing and holding an enemy cell marks it as water.
+const press = { timer: null, x: 0, y: 0, cell: null, firedAt: 0 };
+const cancelPress = () => { clearTimeout(press.timer); press.timer = null; press.cell = null; };
+document.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' || state?.phase !== 'battle' || state.you < 0) return;
+  const cell = e.target.closest('#enemy-grid .cell[data-r]');
+  if (!cell) return;
+  cancelPress();
+  Object.assign(press, { x: e.clientX, y: e.clientY, cell });
+  press.timer = setTimeout(() => {
+    const el = press.cell;
+    cancelPress();
+    if (!el?.isConnected || el.getAttribute('aria-disabled') === 'true') return;
+    press.firedAt = Date.now();
+    navigator.vibrate?.(20);
+    onCell(el, 'mark');
+  }, 450);
+}, { passive: true });
+document.addEventListener('pointermove', (e) => { if (press.timer && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancelPress(); }, { passive: true });
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { if (press.timer) cancelPress(); }, { passive: true });
+// the click that ends a long press must not also shoot
+document.addEventListener('click', (e) => {
+  if (Date.now() - press.firedAt < 700 && e.target.closest('#enemy-grid .cell')) { e.stopImmediatePropagation(); e.preventDefault(); }
+}, true);
+
 document.addEventListener('contextmenu', (e) => {
   const cell = e.target.closest('.cell[data-r]');
   if (!cell || !state || state.you < 0) return;
+  // on a touch screen the long press above does the marking; the browser's own menu stays shut
+  if (state.phase === 'battle' && cell.closest('#enemy-grid') && (Date.now() - press.firedAt < 1000 || press.timer)) { e.preventDefault(); return; }
   if (state.phase === 'placement') { e.preventDefault(); rotate(); return; }
   if (state.phase === 'battle' && cell.closest('#enemy-grid')) { e.preventDefault(); onCell(cell, 'mark'); }
 });
