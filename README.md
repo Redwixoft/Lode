@@ -1,6 +1,6 @@
 # Lode
 
-Online Lode (Battleship) for two players, on five Slovak waters.
+Online Lode (Battleship) for two players, on four Slovak waters.
 
 ## Run locally
 
@@ -39,7 +39,6 @@ Whoever starts a game picks its battlefield in the harbour (the last choice is r
 | Bitka o Bratislavu | Danube | Starý most |
 | Bitka o Liptov | Liptovská Mara | open water |
 | Bitka o Zemplín | Zemplínska šírava | open water |
-| Bitka o Banskú Bystricu | Hron | open river: its straightest stretch near the centre, clear of bridges |
 | Bitka o Tatry | Štrbské pleso | open water |
 
 The list lives in `public/shared/places.js` (names, the water, default room names from around it). A game keeps its battlefield; rooms saved before battlefields existed are in Bratislava.
@@ -55,7 +54,7 @@ node tools/maps/build-places.mjs osm public
 
 ## Game flow
 
-1. **Waiting**: the player who started the game is seated; share the link or let the other player join from the harbour.
+1. **Waiting**: the player who started the game is seated; share the link or let the other player join from the harbour. No boards yet: the page shows the whole place from further off, with the invite card in the middle.
 2. **Settings**: fleet (ships per type), grid size (8–12), turn rule, time per turn (no limit by default; 30 s to 5 min, and a player who runs out of time loses the turn; the clock waits while nobody has the game open). A change is a proposal; the other player accepts or declines. Both press "Agree and play".
 3. **Placement**: pick a ship, click the grid; `R` or right-click rotates; click a placed ship to pick it up. Ships may not touch, not even diagonally.
 4. **Battle**: a big "Your turn" sign over enemy waters says whose turn it is. Click enemy waters to shoot. Right-click, a long press on a touch screen, the Mark water mode or `M` marks a cell as water. Water around a sunk ship is marked automatically.
@@ -79,7 +78,7 @@ With "A hit shoots again", a bomb or torpedo that hits keeps the turn.
 
 ## Logbook (profiles)
 
-Click your name in the harbour, or any player's name, to open their logbook: games, wins, win rate, accuracy, ships sunk and lost, streaks, fastest win, weapons used, rivals with head-to-head scores, and the last 20 games. The logbook also lists all 26 achievements, earned (with the date) and not yet earned, folded under their heading until opened; six of them are for winning on each battlefield and on all five (wins from before battlefields existed count as Bratislava), and in your own logbook you can change your password (your other devices are signed out) or delete the account (it leaves every game and frees the name). Stats are saved with the accounts (`profile` rows in the same storage). Rounds finished before this update are not counted.
+Click your name in the harbour, or any player's name, to open their logbook: games, wins, win rate, accuracy, ships sunk and lost, streaks, fastest win, weapons used, rivals with head-to-head scores, and the last 20 games. The logbook also lists all 25 achievements, earned (with the date) and not yet earned, folded under their heading until opened; five of them are for winning on each battlefield and on all four (wins from before battlefields existed count as Bratislava), and in your own logbook you can change your password (your other devices are signed out) or delete the account (it leaves every game and frees the name). Stats are saved with the accounts (`profile` rows in the same storage). Rounds finished before this update are not counted.
 
 ## Adding ship shapes
 

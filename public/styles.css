@@ -309,9 +309,9 @@ button.cell:hover:not([aria-disabled='true']) { background-color: rgba(255, 255,
 .legend .cell { --cell: 22px; width: 22px; height: 22px; display: inline-block; background: var(--water); }
 .legend .cell.ship { background: #1b2732; }
 
-/* waiting: share box floats on the water */
+/* waiting: no boards yet, the share box floats alone in the middle of the place */
 .share-card {
-  grid-column: 3; justify-self: center; align-self: center; z-index: 3;
+  grid-column: 1 / -1; justify-self: center; align-self: center; z-index: 3;
   background: var(--board); border: 7px solid var(--info); padding: 18px 20px; max-width: 420px;
 }
 .share-card h2 { font-size: 28px; }

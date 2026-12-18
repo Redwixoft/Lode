@@ -10,8 +10,9 @@ const [, , osmDir, publicDir, only, flag] = process.argv;
 // span: metres from the centre to the outer edge of a board (the page scales the map to fit that).
 const PLACES = {
   bratislava: { src: 'bratislava.json', water: (e) => e.id === 2740095, centreBridge: /^Starý most$/, sideBridges: [/^Most SNP$/, /Apollo/],
+    // the floating pier Brčko lies in the river like a moored ship, right where the boards go
+    drop: [966591063],
     labels: [['Kráľovský palác na Bratislavskom hrade', 'Bratislavský hrad'], 'Staré Mesto', 'Sad Janka Kráľa', 'Lido', ['Slovenské národné divadlo', 'SND']] },
-  hron: { src: 'hron.json', water: (e) => e.tags?.natural === 'water' && e.tags?.water === 'river', originWay: 1120221239, pcaRadius: 600, span: 420, straightWindow: 32, labels: [['Park pod pamätníkom SNP', 'Pamätník SNP'], ['Lietadlo Li-2', 'Lietadlo Li-2']] },
   liptov: { src: 'liptov.json', water: (e) => e.id === 5626377, origin: null, span: 2500, labels: ['Sv. Mara', 'Paludza', 'Ráztoky', 'Predné hony'] },
   zemplin: { src: 'zemplin.json', water: (e) => e.id === 5298659, origin: null, span: 3000, labels: ['Kaluža', 'Klokočov', 'Medvedia hora', 'Malé Zalužice', 'Hôrka'] },
   tatry: { src: 'tatry.json', water: (e) => e.id === 4816134, origin: null, span: 380, labels: [['Patria', 'Hotel Patria'], 'Solisko', ['Panorama Resort', 'Panoráma']] },
@@ -178,7 +179,7 @@ function build(id, cfg) {
       continue;
     }
     const cls = tagClass(t);
-    if (!cls) continue;
+    if (!cls || cfg.drop?.includes(e.id)) continue;
     if (cls === 'b' && span > 1000 && !t.name) { /* every shed on the lakes is too small to see; keep them anyway */ }
     for (const ring of ringsOf(e)) {
       const pts = ring.map(proj);

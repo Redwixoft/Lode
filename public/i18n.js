@@ -314,9 +314,8 @@ export const STRINGS = {
       win_bratislava: ['Pán Dunaja', 'Vyhraj bitku o Bratislavu.'],
       win_liptov: ['Vládca Liptovskej Mary', 'Vyhraj bitku o Liptov.'],
       win_zemplin: ['Kapitán Šíravy', 'Vyhraj bitku o Zemplín.'],
-      win_hron: ['Strážca Hrona', 'Vyhraj bitku o Banskú Bystricu.'],
       win_tatry: ['Pod štítmi', 'Vyhraj bitku o Tatry.'],
-      win_all_places: ['Dobyvateľ Slovenska', 'Vyhraj všetkých päť bitiek.'],
+      win_all_places: ['Dobyvateľ Slovenska', 'Vyhraj všetky štyri bitky.'],
     },
     // account
     account: 'Účet',
@@ -664,9 +663,8 @@ export const STRINGS = {
       win_bratislava: ['Lord of the Danube', 'Win the Battle of Bratislava.'],
       win_liptov: ['Ruler of Liptovská Mara', 'Win the Battle of Liptov.'],
       win_zemplin: ['Captain of the Šírava', 'Win the Battle of Zemplín.'],
-      win_hron: ['Guardian of the Hron', 'Win the Battle of Banská Bystrica.'],
       win_tatry: ['Below the Peaks', 'Win the Battle of Tatry.'],
-      win_all_places: ['Conqueror of Slovakia', 'Win all five battles.'],
+      win_all_places: ['Conqueror of Slovakia', 'Win all four battles.'],
     },
     // account
     account: 'Account',

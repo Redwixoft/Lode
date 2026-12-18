@@ -8,7 +8,6 @@ const dir = process.argv[2] || 'osm';
 fs.mkdirSync(dir, { recursive: true });
 const AREAS = {
   bratislava: '48.124,17.084,48.154,17.150',
-  hron: '48.720,19.122,48.748,19.202',
   liptov: '49.070,19.470,49.140,19.596',
   zemplin: '48.758,21.936,48.820,22.092',
   tatry: '49.110,20.044,49.130,20.076',

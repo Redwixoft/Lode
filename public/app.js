@@ -860,13 +860,13 @@ function renderStage() {
 
 // ---- waiting
 function waitingHTML() {
-  const own = `<div class="board-head"><h2>${esc(t('yourFleet'))}</h2></div>${gridHTML('preview-grid', state.settings.size, () => ({}), { label: t('yourFleet') })}`;
+  // no boards yet: just the place, seen from further off, until the second player comes aboard
   const card = `<div class="share-card">
       <h2>${esc(t('waitingTitle'))}</h2>
       <p>${esc(t('waitingBody'))}</p>
       <div class="share"><input id="share-link" readonly value="${esc(location.href)}" aria-label="${esc(t('copyLink'))}"><button id="copy" class="btn primary">${esc(ui.copied ? t('copied') : t('copyLink'))}</button></div>
     </div>`;
-  return sceneHTML({ own, enemy: null, extra: card });
+  return sceneHTML({ own: null, enemy: null, extra: card });
 }
 
 const playerName = (i) => (state?.players[i]?.bot ? t('computer') : state?.players[i]?.name || t('player')(i + 1));
@@ -931,6 +931,7 @@ function watchBoardHTML(i) {
 }
 
 function watchHTML() {
+  if (state.phase === 'waiting') return sceneHTML({ own: null, enemy: null });
   return `<div class="battle watch ${state.phase === 'over' ? 'is-over' : ''}">${sceneHTML({ own: watchBoardHTML(0), enemy: resultStripHTML() + watchBoardHTML(1), extra: resultCardHTML() })}</div>`;
 }
 

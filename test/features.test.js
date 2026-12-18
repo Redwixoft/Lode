@@ -79,8 +79,8 @@ test('turn timer: off by default, passes the turn when time runs out, waits whil
 
 test('achievements: earned once, with the round that earned them', () => {
   const ids = ACHIEVEMENTS.map((a) => a.id);
-  assert.equal(ids.length, 26);
-  assert.equal(new Set(ids).size, 26);
+  assert.equal(ids.length, 25);
+  assert.equal(new Set(ids).size, 25);
   const tally = (x = {}) => ({ shots: 20, hits: 14, sunk: 3, decoyHits: 0, mineHits: 0, bomb: 0, torpedo: 0, seeker: 0, mineSunk: 0, bombSunk: 1, torpedoSunk: 0, hitRun: 0, maxHitRun: 5, timeouts: 0, ...x });
   const result = (winner, opp) => ({
     room: 'r', name: 'R', round: 1, at: 1000, size: 10, winner,
@@ -94,7 +94,7 @@ test('achievements: earned once, with the round that earned them', () => {
   assert.ok(p.newAchievements.includes('revenge'));
   assert.ok(!p.newAchievements.includes('first_win'), 'not twice');
   const pub = publicProfile(p, { id: 'a', name: 'A', createdAt: 0 });
-  assert.equal(pub.achievements.length, 26);
+  assert.equal(pub.achievements.length, 25);
   assert.equal(pub.achievements.find((a) => a.id === 'first_win').at, 1000);
   assert.equal(pub.achievements.find((a) => a.id === 'wins_50').at, null);
 });
@@ -117,7 +117,7 @@ test('a room keeps its battlefield; unknown or old rooms are in Bratislava', () 
   assert.deepEqual(meta.bratislava.bridges.map((b) => b.name), ['Most SNP', 'Starý most', 'Most Apollo']);
 });
 
-test('battlefield achievements: one per place won, and one for all five', () => {
+test('battlefield achievements: one per place won, and one for all four', () => {
   const tally = { shots: 30, hits: 10, sunk: 2, decoyHits: 0, mineHits: 0, bomb: 0, torpedo: 0, seeker: 0, mineSunk: 0, bombSunk: 0, torpedoSunk: 0, hitRun: 0, maxHitRun: 1, timeouts: 0 };
   const result = (place, winner = 0) => ({
     room: 'r', name: 'R', place, round: 1, at: 2000, size: 10, winner,
